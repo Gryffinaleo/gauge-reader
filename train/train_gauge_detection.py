@@ -35,7 +35,7 @@ def main():
     args = parse_args()
     data_yaml = Path("data/detection/syncG_detection.yaml")
     if not data_yaml.exists():
-        raise FileNotFoundError("Please run scripts/convert_syncG_to_detection.py to generate the detection dataset")
+        raise FileNotFoundError("Please run scripts/prepare_yolo_detection.py to generate the detection dataset")
     # if use XPU, disable AMP and plots
     amp_enabled = (args.device != "xpu")
     plots_enabled = (args.device != "xpu")
@@ -45,8 +45,8 @@ def main():
     print("=" * 60)
     print(f"Hardware:CPU={cpu}, Device={dev}, Memory={mem}")
     print(f"Params:Epochs={args.epochs}, Batch={args.batch}, Imgsz={args.imgsz}, "
-          f"Patience={args.patience}, CosLR={args.cos_lr}, LRF={args.lrf}, "
-          f"AMP={amp_enabled}, Plots={plots_enabled}")
+        f"Patience={args.patience}, CosLR={args.cos_lr}, LRF={args.lrf}, "
+        f"AMP={amp_enabled}, Plots={plots_enabled}")
     print("=" * 60)
 
     model = YOLOModel(model_name="yolo26n.pt", device=args.device)

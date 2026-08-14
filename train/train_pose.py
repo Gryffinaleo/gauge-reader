@@ -35,7 +35,7 @@ def main():
     args = parse_args()
     data_yaml = Path("data/pose/syncG_pose.yaml")
     if not data_yaml.exists():
-        raise FileNotFoundError("Run scripts/convert_syncG_to_pose.py first to generate the pose estimation dataset")
+        raise FileNotFoundError("Run scripts/prepare_yolo_pose.py first to generate the pose estimation dataset")
     # if use XPU, disable AMP and plots
     amp_enabled = (args.device != "xpu")
     plots_enabled = (args.device != "xpu")
@@ -45,8 +45,8 @@ def main():
     print("=" * 60)
     print(f"Hardware:CPU={cpu}, Device={dev}, Memory={mem}")
     print(f"Params:Epochs={args.epochs}, Batch={args.batch}, Imgsz={args.imgsz}, "
-          f"Patience={args.patience}, CosLR={args.cos_lr}, LRF={args.lrf}, "
-          f"AMP={amp_enabled}, Plots={plots_enabled}")
+        f"Patience={args.patience}, CosLR={args.cos_lr}, LRF={args.lrf}, "
+        f"AMP={amp_enabled}, Plots={plots_enabled}")
     print("=" * 60)
 
     model = YOLOModel(model_name="yolo26n-pose.pt", device=args.device)
