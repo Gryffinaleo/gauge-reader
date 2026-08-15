@@ -6,7 +6,7 @@ import platform
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent))
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"  # XPU/Intel MKL 防重复加载 workaround；NVIDIA GPU 环境无害，可保留
 
 from src.models.yolo_model import YOLOModel
 
@@ -14,7 +14,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Train YOLO26n for text detection on SyncG")
     parser.add_argument("--data", type=str, default="data/text_detection/dataset.yaml",
                         help="Path to dataset.yaml")
-    parser.add_argument("--device", type=str, default="xpu", choices=["cpu", "cuda", "xpu"])
+    parser.add_argument("--device", type=str, default="xpu", choices=["cpu", "cuda", "xpu"])  # NVIDIA GPU: 默认值改为 "cuda" 或运行时传 --device cuda
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--imgsz", type=int, default=640,
@@ -42,6 +42,7 @@ def main():
     if not data_yaml.exists():
         raise FileNotFoundError(f"Dataset YAML not found: {data_yaml}")
 
+    # XPU workaround：XPU 上 torch.amp/绘图不可用故禁用；NVIDIA GPU（cuda）下此表达式自动为 True，AMP 恢复启用，无需改码
     amp_enabled = (args.device != "xpu")
     plots_enabled = (args.device != "xpu")
 

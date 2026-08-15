@@ -14,7 +14,7 @@ def parse_args():
                         help='Root of prepare_recognition.py output')
     parser.add_argument('--exp-name', type=str, default='OCR_ResNet_CTC')
     parser.add_argument('--device', type=str, default='xpu', choices=['cpu', 'cuda', 'xpu'],
-                        help='Training device (xpu/cpu)')
+                        help='Training device (xpu/cpu)')  # NVIDIA GPU: 默认值改为 'cuda' 或运行时传 --device cuda
     parser.add_argument('--skip-lmdb-build', action='store_true', help='Skip LMDB creation')
     parser.add_argument('--rebuild', action='store_true', help='Force rebuild LMDB')
     parser.add_argument('--train-lmdb', type=str, default=None)
@@ -101,6 +101,8 @@ def main():
         cmd += ['--resume']
 
     env = os.environ.copy()
+    # XPU/CPU 模式下屏蔽 CUDA，让 benchmark 的设备三级回退（cuda→xpu→cpu）跳过 cuda；
+    # NVIDIA GPU（--device cuda）下不设置 CUDA_VISIBLE_DEVICES，benchmark 自动探测 cuda，无需改码
     if args.device == 'xpu':
         env['CUDA_VISIBLE_DEVICES'] = '-1'
         print('  XPU mode: CUDA disabled, expecting benchmark to support xpu.')

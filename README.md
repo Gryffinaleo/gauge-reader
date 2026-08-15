@@ -59,6 +59,38 @@ conda activate yolomodel
 
 > 依赖由 conda 环境统一管理，`pyproject.toml` 仅声明元数据与工具配置，不重复声明依赖。
 
+### 在 NVIDIA GPU 的电脑上使用
+
+本仓库默认按 Intel XPU 配置；迁移到 NVIDIA GPU（远程 Ubuntu/Windows 服务器）时**不要复用 `environment_windows.yaml`**（因为其中 torch 为 `+xpu` 版），需重建环境。NVIDIA GPU 所需核心包：
+
+```bash
+# 1. PyTorch CUDA 版（按服务器 CUDA 驱动版本选 cu118/cu121/cu124 等）
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# 2. YOLO（检测/姿态/文本检测）
+pip install ultralytics
+
+# 3. OCR 识别（deep-text-recognition-benchmark 训练）
+pip install lmdb fire nltk pillow numpy scipy opencv-python tqdm pyyaml psutil
+
+# 4. 数据下载与预处理
+pip install huggingface_hub
+
+# 5. EasyOCR（推理加载，可选）
+pip install easyocr
+```
+
+与 XPU 环境的差异：
+
+| 项 | Intel XPU | NVIDIA GPU |
+|---|---|---|
+| torch | `2.13.0+xpu` + `triton-xpu` + `intel-sycl-rt` + `onemkl-sycl-*` | CUDA 版 torch（自带 triton，无需上述 Intel 包） |
+| 训练命令 | `--device xpu` | `--device cuda` |
+| AMP（混合精度） | XPU 上自动禁用 | cuda 下自动启用（`amp_enabled = (device != "xpu")` 天然成立，无需改码） |
+| DataParallel | XPU 不支持，代码已条件化 | 多卡时自动启用 |
+
+代码中所有 XPU 适配处均已用注释标注（搜 `XPU` 即可定位）。deep-text-recognition-benchmark 的设备选择为 cuda→xpu→cpu 三级回退，CUDA 版 torch 上自动选中 NVIDIA GPU，无需改码。
+
 ## 第三方依赖获取
 
 `EasyOCR/` 与 `deep-text-recognition-benchmark/` 为外部源码（因体积大不入库），需自行克隆到**仓库根目录**；SyncG 数据集需下载到 `data/SyncG-dataset/`。
@@ -138,7 +170,7 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download(repo
 | `test.py` | L17-24 | 同款设备三级回退 |
 | `test.py` | L210-213 | 同款 DataParallel 条件化 |
 
-**已补（本机副本已应用以下修补；克隆上游后需复刻）：**
+**当采用Intel XPU时，克隆上游后需修改以下源码：**
 
 - **`utils.py:2`（必须改）**：`device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')` 需改为与 `train.py` 相同的三级回退。否则 `CTCLabelConverter.encode()` 返回的 `text`/`length` 落在 CPU，与 XPU 上的 `preds` 计算 loss 时跨设备报错。
 - **`modules/transformation.py:5`、`modules/prediction.py:4`**：同样的设备行；训练 TPS / Attn 模型时必须同步修改（`None-*-*-CTC` 结构不触发，可暂不改）。
