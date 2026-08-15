@@ -17,7 +17,7 @@ def parse_args():
     parser.add_argument("--device", type=str, default="xpu", choices=["cpu", "cuda", "xpu"])
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch", type=int, default=8)
-    parser.add_argument("--imgsz", type=int, default=1280,
+    parser.add_argument("--imgsz", type=int, default=640,
                         help="Input size; 1280 is better for small text (12px) on 1920x1080")
     parser.add_argument("--patience", type=int, default=50)
     parser.add_argument("--cos_lr", action="store_true")
