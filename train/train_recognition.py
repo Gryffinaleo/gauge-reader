@@ -9,12 +9,12 @@ BENCHMARK_DIR = ROOT / 'deep-text-recognition-benchmark'
 DEFAULT_CHARACTER = '-0123456789.'
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='Train ResNet50 text recognition (CTC)')
+    parser = argparse.ArgumentParser(description='Train ResNet50 text recognition (CTC) with single GPU')
     parser.add_argument('--data-root', type=str, default='data/text_recognition',
                         help='Root of prepare_recognition.py output')
     parser.add_argument('--exp-name', type=str, default='OCR_ResNet_CTC')
-    parser.add_argument('--device', type=str, default='xpu', choices=['cpu', 'cuda', 'xpu'],
-                        help='Training device (xpu/cpu)')  # NVIDIA GPU: 默认值改为 'cuda' 或运行时传 --device cuda
+    parser.add_argument('--device', type=str, default='0',
+                        help='GPU index, e.g. "0" or "1" (only single GPU supported)')
     parser.add_argument('--skip-lmdb-build', action='store_true', help='Skip LMDB creation')
     parser.add_argument('--rebuild', action='store_true', help='Force rebuild LMDB')
     parser.add_argument('--train-lmdb', type=str, default=None)
@@ -22,7 +22,7 @@ def parse_args():
 
     # Benchmark training parameters
     parser.add_argument('--batch-size', type=int, default=16)
-    parser.add_argument('--workers', type=int, default=0)
+    parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--num-iter', type=int, default=300000)
     parser.add_argument('--val-interval', type=int, default=2000)
     parser.add_argument('--batch-max-length', type=int, default=25)
@@ -93,21 +93,16 @@ def main():
         '--manualSeed', str(args.manual_seed),
         '--lr', str(args.lr),
     ]
+
+    env = os.environ.copy()
+    if args.device.isdigit():
+        env['CUDA_VISIBLE_DEVICES'] = args.device
     if args.saved_model:
         cmd += ['--saved_model', args.saved_model]
     if args.adam:
         cmd += ['--adam']
     if args.resume:
         cmd += ['--resume']
-
-    env = os.environ.copy()
-    # XPU/CPU 模式下屏蔽 CUDA，让 benchmark 的设备三级回退（cuda→xpu→cpu）跳过 cuda；
-    # NVIDIA GPU（--device cuda）下不设置 CUDA_VISIBLE_DEVICES，benchmark 自动探测 cuda，无需改码
-    if args.device == 'xpu':
-        env['CUDA_VISIBLE_DEVICES'] = '-1'
-        print('  XPU mode: CUDA disabled, expecting benchmark to support xpu.')
-    elif args.device == 'cpu':
-        env['CUDA_VISIBLE_DEVICES'] = '-1'
 
     print(f'[2/2] Starting benchmark training: {" ".join(cmd)}')
     print(f'      Working dir: {BENCHMARK_DIR}')
