@@ -25,7 +25,6 @@ for split in SPLITS:
                     continue
                 bbox = ann['bbox']
                 x1, y1, x2, y2 = bbox
-                # 裁剪文本区域（扩展一点边距）
                 margin = 2
                 x1 = max(0, x1 - margin)
                 y1 = max(0, y1 - margin)
@@ -34,10 +33,10 @@ for split in SPLITS:
                 crop = img[y1:y2, x1:x2]
                 if crop.size == 0:
                     continue
-                # 保存为灰度图（识别模型输入单通道）
                 crop_gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
                 out_name = f"{data['file_name']}_{idx}.png"
                 out_path = out_img_dir / out_name
                 cv2.imwrite(str(out_path), crop_gray)
                 gt_f.write(f"{split}/{out_name}\t{ann['value']}\n")
+                
 print("Recognition dataset prepared.")

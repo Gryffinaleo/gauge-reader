@@ -3,7 +3,6 @@ import shutil
 from pathlib import Path
 from tqdm import tqdm
 
-# ========== config ==========
 SYNCG_ROOT = Path("data/SyncG-dataset")
 OUTPUT_ROOT = Path("data/pose")
 KEYPOINT_COUNT = 4
