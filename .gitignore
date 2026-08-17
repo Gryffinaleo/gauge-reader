@@ -12,24 +12,23 @@ venv/
 !.env.example
 
 # 数据集：下载/生成产物，体积大，不入库（scripts/*.py 可重新生成）
-data/
+/data/
 
 # 模型产物：训练输出与下载的预训练权重（train/*.py 可重新训练）
-models/
+/models/
 *.pt
 
 # 下载的参考压缩包
-docs/*.zip
+/docs/*.zip
 
 # SyncG Blender 工程源码（体积大，含 4K 贴图，可重新下载）
-docs/SyncG-source-code/
+/docs/SyncG-source-code/
 
 # 数据下载脚本（含本地路径，不入库）
-src/utils/dataset_downloader.py
+/src/utils/dataset_downloader.py
 
 # vendored 第三方源码（体积大，自行克隆，见 README「第三方依赖获取」）
-EasyOCR/
-deep-text-recognition-benchmark/
+/deep-text-recognition-benchmark/
 
 # 编辑器 / 系统
 .idea/
