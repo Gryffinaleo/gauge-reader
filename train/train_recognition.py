@@ -6,10 +6,12 @@ import importlib.util
 import platform
 from pathlib import Path
 import psutil
+
 ROOT = Path(__file__).resolve().parent.parent
 BENCHMARK_DIR = ROOT / 'deep-text-recognition-benchmark'
 DEFAULT_CHARACTER = '-0123456789'
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train ResNet50 text recognition (CTC) via deep-text-recognition-benchmark")
@@ -23,7 +25,7 @@ def parse_args():
     parser.add_argument('--val-lmdb', type=str, default=None, help='Val LMDB path (default data/text_recognition_lmdb/test)')
     parser.add_argument("--num-iter", type=int, default=300000, help="Training iterations (benchmark --num_iter)")
     parser.add_argument("--val-interval", type=int, default=2000, help="Validation interval (benchmark --valInterval)")
-    parser.add_argument("--workers", type=int, default=4, help="Data loading workers (benchmark --workers)")
+    parser.add_argument("--workers", type=int, default=0, help="Data loading workers (benchmark --workers)")
     parser.add_argument("--batch-max-length", type=int, default=25, help="Max label length (benchmark --batch_max_length)")
     parser.add_argument("--img-h", type=int, default=32, help="Input height (benchmark --imgH)")
     parser.add_argument("--img-w", type=int, default=100, help="Input width (benchmark --imgW)")
@@ -39,7 +41,7 @@ def get_hardware_info(device_str):
     cpu_name = platform.processor() or platform.machine()
     device_type = device_str.upper()
     try:
-        total_mem = psutil.virtual_memory().total / (1024**3)  # GB
+        total_mem = psutil.virtual_memory().total / (1024**3)
         mem_str = f"{total_mem:.1f}GB"
     except ImportError:
         mem_str = "N/A"
@@ -59,6 +61,12 @@ def build_lmdb(gt_file: Path, images_dir: Path, out_dir: Path):
 
 def main():
     args = parse_args()
+    
+    # Windows 下 LMDB + multiprocessing 无法 pickle，强制 workers=0
+    if platform.system() == 'Windows' and args.workers > 0:
+        print(f"⚠️  Windows detected: multiprocessing with LMDB causes pickle error. Setting --workers from {args.workers} to 0 automatically.")
+        args.workers = 0
+
     data_root = ROOT / args.data_root
     if not (data_root / 'train_gt.txt').exists():
         raise FileNotFoundError(f"train_gt.txt not found in {data_root}. Run scripts/prepare_recognition.py first.")
@@ -91,7 +99,7 @@ def main():
         '--select_data', '/', '--batch_ratio', '1.0', '--batch_size', str(args.batch), '--workers', str(args.workers),
         '--num_iter', str(args.num_iter), '--valInterval', str(args.val_interval), '--batch_max_length', str(args.batch_max_length),
         '--imgH', str(args.img_h), '--imgW', str(args.img_w), '--Transformation', 'None', '--FeatureExtraction', 'ResNet',
-        '--SequenceModeling', args.seq_modeling, '--Prediction', 'CTC', '--character=' + args.character, '--manualSeed', str(args.manual_seed),'--lr', str(args.lr)]
+        '--SequenceModeling', args.seq_modeling, '--Prediction', 'CTC', '--character=' + args.character, '--manualSeed', str(args.manual_seed), '--lr', str(args.lr)]
     if args.saved_model:
         cmd += ['--saved_model', args.saved_model]
     if args.adam:
