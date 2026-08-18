@@ -2,14 +2,14 @@
 
 指针式压力表自动读数系统：YOLO26 检测表盘 → 关键点定位指针/刻度 → OCR 识别数字 → 指针角度换算压力值（MPa）。
 
-> **状态**：检测模型（`models/detection_yolo26`）与姿态模型（`models/pose_yolo26`）已训练完毕；OCR 识别模型（`OCR_ResNet_CTC`，由仓库内 `src/recognition/` 模块训练）已产出；端到端读数管线（角度→压力值换算 + OCR 集成）尚未闭环，推理演示见 `notebooks/inference.ipynb`。
+> **状态**：检测模型（`models/detection_yolo26`）与姿态模型（`models/pose_yolo26`）已训练完毕；OCR 识别模型（`OCR_ResNet_CTC`，由仓库内 `src/recognition/` 模块训练）已产出；端到端读数已实现（`main.py`，SyncG 论文方法：检测→关键点→文本检测+识别→角度换算），推理演示见 `notebook/inference.ipynb`。
 
 ## 管线
 
 1. **目标检测**（YOLO26n，类别 `pressure_gauge`）→ 定位图像中的表盘
 2. **姿态估计**（YOLO26n-pose）→ 4 个关键点：指针尖端、指针中心、刻度起点、刻度终点
 3. **OCR**（`src/recognition/` 模块训练/推理的 CRNN 识别模型，原 deep-text-recognition-benchmark 功能已整合进仓库）→ 识别刻度数字
-4. **角度换算** → 由指针角度与量程计算读数（待实现）
+4. **角度换算**（`main.py`，SyncG 论文方法）→ `reading = start_value + (θ_tip−θ_start) / (θ_end−θ_start) × (end_value−start_value)`，量程两端值由 OCR 识别刻度文本得到
 
 ## 目录结构
 
@@ -28,7 +28,9 @@ gauge-reader/
 │   ├── detection_yolo26/          # 检测训练结果（weights/best.pt）
 │   ├── pose_yolo26/               # 姿态训练结果（weights/best.pt）
 │   └── saved_models/              # OCR 训练结果（best_accuracy.pth 等，train_recognition.py 生成）
+├── main.py                         # 端到端指针表读数入口（SyncG 论文方法，权重路径可自定义）
 ├── notebooks/                     # 数据探索、推理演示
+├── notebook/inference.ipynb        # 推理演示（检测/关键点 + 三个模型的 OpenVINO 推理）
 ├── scripts/                       # 数据转换 / 模型导出
 │   ├── prepare_recognition.py     # SyncG → OCR 裁剪图 + gt.txt（可选 --build-lmdb 生成 LMDB）
 │   ├── prepare_yolo_text.py       # SyncG → YOLO 文本检测数据集
@@ -38,8 +40,12 @@ gauge-reader/
 │   └── export_model.py
 ├── src/
 │   ├── models/
-│   │   ├── gauge_reader.py        # 检测 + 读数入口（读数逻辑待完善）
+│   │   ├── gauge_reader.py        # 端到端读数器 GaugeReader（检测+关键点+OCR+角度换算，torch/OpenVINO 双后端）
 │   │   └── yolo_model.py          # YOLO 训练/验证/推理封装
+│   ├── recognition/               # 文本识别包（原 deep-text-recognition-benchmark 功能整合）
+│   │   ├── model.py / dataset.py / utils.py / evaluate.py / lmdb_builder.py
+│   │   ├── export.py              # 识别模型 OpenVINO 导出与推理（torch/OpenVINO 一致接口）
+│   │   └── modules/               # TPS/特征提取/序列建模/注意力 子模块
 │   └── utils/
 │       └── dataset_downloader.py  # SyncG 数据集下载（本地脚本，不入库）
 ├── tests/                         # 环境探测（XPU/CUDA 可用性）
@@ -142,9 +148,23 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download(repo
 
    OCR 训练见「训练示例命令」。
 
-4. **推理演示**：打开 `notebooks/inference.ipynb`，设置权重路径后运行。
+4. **端到端读数**（`main.py`，SyncG 论文方法；所有权重路径可自定义，默认指向 models/ 下最佳模型）：
 
-5. **导出部署格式**（ONNX / OpenVINO）：
+   ```bash
+   # torch 后端（默认，自动选择 cuda/xpu/cpu）
+   python main.py --image data/test_image_0.jpg data/test_image_1.jpg --save-viz data/viz
+
+   # OpenVINO 后端（三个 YOLO 模型首次运行自动导出到 *_openvino_model/，识别模型导出到 <checkpoint_dir>/openvino/）
+   python main.py --image data/test_image_0.jpg --backend openvino
+
+   # 自定义权重路径
+   python main.py --image <图片> --det-weights <表盘检测.pt> --pose-weights <关键点.pt> \
+       --text-det-weights <文本检测.pt> --recog-checkpoint <识别检查点.pth>
+   ```
+
+5. **推理演示**：打开 `notebook/inference.ipynb`，设置权重路径后运行；新增的 3 个代码块演示三个最佳模型的 OpenVINO 推理（关键点/文本定位/文本识别）。
+
+6. **导出部署格式**（ONNX / OpenVINO）：
 
    ```bash
    python scripts/export_model.py --weights models/detection_yolo26/weights/best.pt --format openvino
@@ -227,5 +247,6 @@ reader = easyocr.Reader(['en'], recog_network='yourmodel')  # 按 user_network �
 
 ## 已知问题
 
-- `src/models/gauge_reader.py::detect_and_read` 按 `Meter_25` 风格类别名解析量程，与当前训练的 `pressure_gauge` 命名不兼容（会抛 ValueError），且尚未实现角度→压力值换算与 OCR 集成。
-- 指针读数误差（MPa）评估脚本缺失，`tests/` 目前只做环境可用性探测。
+- 端到端读数依赖文本检测与识别的质量：OCR 误识别/漏检的图片会得到错误读数（结果中带 `confidence` 字段可过滤；量程反向等明显错误会以 `error` 字段报告）。SyncG test 集 10 张抽样验证：8/10 成功读数，成功样本平均绝对误差约 4（量程占比约 1-2%）。
+- 指针读数误差（MPa）的正式评估脚本缺失（验证为临时脚本）。
+- 实拍照片（`data/test_image_0.jpg` 等）上文本识别质量低于合成图，读数成功率更低。
