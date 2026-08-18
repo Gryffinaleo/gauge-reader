@@ -2,13 +2,13 @@
 
 指针式压力表自动读数系统：YOLO26 检测表盘 → 关键点定位指针/刻度 → OCR 识别数字 → 指针角度换算压力值（MPa）。
 
-> **状态**：检测模型（`models/detection_yolo26`）与姿态模型（`models/pose_yolo26`）已训练完毕；OCR 识别模型（`OCR_VGG_BiLSTM_CTC`，基于 deep-text-recognition-benchmark 训练）已产出；端到端读数管线（角度→压力值换算 + OCR 集成）尚未闭环，推理演示见 `notebooks/inference.ipynb`。
+> **状态**：检测模型（`models/detection_yolo26`）与姿态模型（`models/pose_yolo26`）已训练完毕；OCR 识别模型（`OCR_ResNet_CTC`，由仓库内 `src/recognition/` 模块训练）已产出；端到端读数管线（角度→压力值换算 + OCR 集成）尚未闭环，推理演示见 `notebooks/inference.ipynb`。
 
 ## 管线
 
 1. **目标检测**（YOLO26n，类别 `pressure_gauge`）→ 定位图像中的表盘
 2. **姿态估计**（YOLO26n-pose）→ 4 个关键点：指针尖端、指针中心、刻度起点、刻度终点
-3. **OCR**（[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) / [EasyOCR](https://github.com/JaidedAI/EasyOCR) 加载 [deep-text-recognition-benchmark](https://github.com/clovaai/deep-text-recognition-benchmark) 训练出的识别模型）→ 识别刻度数字
+3. **OCR**（`src/recognition/` 模块训练/推理的 CRNN 识别模型，原 deep-text-recognition-benchmark 功能已整合进仓库）→ 识别刻度数字
 4. **角度换算** → 由指针角度与量程计算读数（待实现）
 
 ## 目录结构
@@ -19,20 +19,22 @@ gauge-reader/
 │   ├── SyncG-dataset/             # SyncG 合成仪表数据集（HuggingFace 下载，见「第三方依赖获取」）
 │   ├── detection/                 # 检测训练集（scripts/convert_syncG_to_detection.py 生成）
 │   ├── pose/                      # 姿态训练集（scripts/convert_syncG_to_pose.py 生成）
-│   ├── easyocr_train/             # OCR 裁剪图 + gt.txt
-│   └── easyocr_train_lmdb/        # OCR LMDB 训练集（create_lmdb_dataset.py 生成）
+│   ├── text_recognition/          # OCR 裁剪图 + train_gt.txt / test_gt.txt（scripts/prepare_recognition.py 生成）
+│   └── text_recognition_lmdb/     # OCR LMDB 训练集（prepare_recognition.py --build-lmdb 生成）
 ├── docs/                          # 参考资料（SyncG 源码、数据集说明等，git 忽略）
 ├── EasyOCR/                       # 外部依赖，自行克隆（git 忽略，见「第三方依赖获取」）
-├── deep-text-recognition-benchmark/  # 外部依赖，自行克隆（git 忽略，见「第三方依赖获取」）
+├── deep-text-recognition-benchmark/  # 上游参考副本（git 忽略；识别代码已整合进 src/recognition/，不再依赖）
 ├── models/                        # 训练输出与预训练权重（git 忽略）
 │   ├── detection_yolo26/          # 检测训练结果（weights/best.pt）
 │   ├── pose_yolo26/               # 姿态训练结果（weights/best.pt）
-│   └── ocr_pretrained_model/      # OCR 预训练权重（下载，见「第三方依赖获取」）
+│   └── saved_models/              # OCR 训练结果（best_accuracy.pth 等，train_recognition.py 生成）
 ├── notebooks/                     # 数据探索、推理演示
 ├── scripts/                       # 数据转换 / 模型导出
-│   ├── convert_syncG_to_detection.py
-│   ├── convert_syncG_to_pose.py
-│   ├── prepare_easyocr_dataset.py
+│   ├── prepare_recognition.py     # SyncG → OCR 裁剪图 + gt.txt（可选 --build-lmdb 生成 LMDB）
+│   ├── prepare_yolo_text.py       # SyncG → YOLO 文本检测数据集
+│   ├── prepare_yolo_detection.py  # SyncG → YOLO 检测数据集
+│   ├── prepare_yolo_pose.py       # SyncG → YOLO 姿态数据集
+│   ├── infer_recognition.py       # OCR 批量推理（图片文件夹 → 标签 + 置信度）
 │   └── export_model.py
 ├── src/
 │   ├── models/
@@ -89,7 +91,7 @@ pip install easyocr
 | AMP（混合精度） | XPU 上自动禁用 | cuda 下自动启用（`amp_enabled = (device != "xpu")` 天然成立，无需改码） |
 | DataParallel | XPU 不支持，代码已条件化 | 多卡时自动启用 |
 
-代码中所有 XPU 适配处均已用注释标注（搜 `XPU` 即可定位）。deep-text-recognition-benchmark 的设备选择为 cuda→xpu→cpu 三级回退，CUDA 版 torch 上自动选中 NVIDIA GPU，无需改码。
+代码中所有 XPU 适配处均已用注释标注（搜 `XPU` 即可定位）。识别代码（`src/recognition/`）的设备选择为 cuda→xpu→cpu 三级回退，CUDA 版 torch 上自动选中 NVIDIA GPU，无需改码。
 
 ## 第三方依赖获取
 
@@ -101,13 +103,7 @@ pip install easyocr
 git clone https://github.com/JaidedAI/EasyOCR.git EasyOCR
 ```
 
-**deep-text-recognition-benchmark**（OCR 训练用，官方仓库）：
-
-```bash
-git clone https://github.com/clovaai/deep-text-recognition-benchmark.git deep-text-recognition-benchmark
-```
-
-> 注意：本项目的 XPU 训练适配是基于这两个仓库修改的（见「Intel XPU 训练适配」），克隆上游后需按该章节自行复刻改动。
+**deep-text-recognition-benchmark**（可选，仅供代码对照）：识别功能（LMDB 构建、训练、测试、推理）已整合进本仓库 `src/recognition/`，**无需克隆**。如需对照上游实现，可自行克隆到 `deep-text-recognition-benchmark/`（git 忽略）。
 
 **SyncG 数据集**（[HuggingFace](https://huggingface.co/datasets/YihengDeng/syncG)，约数 GB；数据生成源码见 [GitHub](https://github.com/SKYWOWDYH/SyncG)）：
 
@@ -158,25 +154,14 @@ python -c "from huggingface_hub import snapshot_download; snapshot_download(repo
 
 本项目运行在 **PyTorch 2.13.0+xpu**（见 `yolomodel.yaml`），无需 CUDA。YOLO 训练脚本（`train/train_detection.py`、`train/train_pose.py`）已通过 `--device xpu` 支持，且 XPU 下自动禁用 AMP 与 plots（`torch.amp`/`torch.cuda.amp` 在 XPU 上不可用）。以下针对两个 OCR 仓库说明适配情况。
 
-### deep-text-recognition-benchmark（OCR 训练）
+### 文本识别（src/recognition/，原 deep-text-recognition-benchmark）
 
-**已适配（本仓库内的修改，克隆上游后需复刻）：**
+识别代码（模型、数据集、标签转换器、训练/测试循环、LMDB 构建）已整合进 `src/recognition/`，XPU 补丁内建其中，无需任何外部修改：
 
-| 文件 | 位置 | 改动 |
-|---|---|---|
-| `train.py` | L19-26 | 设备三级回退：`cuda → hasattr(torch,'xpu') and torch.xpu.is_available() → cpu`（原 `cuda if ... else cpu` 单行已注释） |
-| `train.py` | L84-88 | `DataParallel` 仅在 `device.type == 'cuda' and device_count() > 1` 时使用（XPU 不支持 DataParallel），否则直接 `model.to(device)` |
-| `train.py` | L326-335 | `torch.xpu.manual_seed(opt.manualSeed)`；`cudnn.benchmark/deterministic` 仅在 cuda 下设置 |
-| `test.py` | L17-24 | 同款设备三级回退 |
-| `test.py` | L210-213 | 同款 DataParallel 条件化 |
-
-**当采用Intel XPU时，克隆上游后需修改以下源码：**
-
-- **`utils.py:2`（必须改）**：`device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')` 需改为与 `train.py` 相同的三级回退。否则 `CTCLabelConverter.encode()` 返回的 `text`/`length` 落在 CPU，与 XPU 上的 `preds` 计算 loss 时跨设备报错。
-- **`modules/transformation.py:5`、`modules/prediction.py:4`**：同样的设备行；训练 TPS / Attn 模型时必须同步修改（`None-*-*-CTC` 结构不触发，可暂不改）。
-- **`demo.py:12`（及 L29 的无条件 `DataParallel`）**：用 demo 脚本推理时需同样处理。
-
-> 已知无碍：`train.py:336` / `test.py:289` 的 `opt.num_gpu = torch.cuda.device_count()` 在 XPU 上恒为 0，仅影响多卡 batch 缩放日志，不影响训练。
+- 设备选择：`utils.py` / `modules/*.py` 为 cuda→xpu→cpu 三级回退
+- DataParallel 仅在 cuda 多卡时启用（XPU/CPU 直接 `model.to(device)`）
+- seed 处理：xpu 下 `torch.xpu.manual_seed`，cudnn 配置仅在 cuda 下设置
+- Windows 下 LMDB + DataLoader 的 `--workers` 强制为 0（避免 pickle 死锁，见 train_recognition.py）
 
 ### EasyOCR（推理加载）
 
@@ -190,17 +175,13 @@ EasyOCR 官方训练即通过 deep-text-recognition-benchmark 完成（见 `cust
 **1. 数据集构建**（SyncG 原始标注 → 各训练格式）：
 
 ```bash
-# YOLO 检测 / 姿态数据集
-python scripts/convert_syncG_to_detection.py
-python scripts/convert_syncG_to_pose.py
+# YOLO 检测 / 姿态 / 文本检测数据集
+python scripts/prepare_yolo_detection.py
+python scripts/prepare_yolo_pose.py
+python scripts/prepare_yolo_text.py
 
-# OCR：裁剪刻度文本图 + gt.txt
-python scripts/prepare_easyocr_dataset.py
-
-# OCR：gt.txt → LMDB（deep-text-recognition-benchmark 的训练输入）
-python deep-text-recognition-benchmark/create_lmdb_dataset.py \
-    --inputPath data/easyocr_train --gtFile data/easyocr_train/gt.txt \
-    --outputPath data/easyocr_train_lmdb
+# OCR：裁剪刻度文本图 + gt.txt + LMDB（一步完成，产物在 data/text_recognition/ 与 data/text_recognition_lmdb/）
+python scripts/prepare_recognition.py --build-lmdb
 ```
 
 **2. YOLO 训练**（检测 / 姿态，Intel XPU）：
@@ -210,29 +191,27 @@ python train/train_detection.py --device xpu --epochs 200
 python train/train_pose.py --device xpu --epochs 100
 ```
 
-**3. OCR 识别模型训练**（deep-text-recognition-benchmark，`None-VGG-BiLSTM-CTC` 结构，与现有产物 `saved_models/OCR_VGG_BiLSTM_CTC/` 配置一致）：
+**3. OCR 识别模型训练**（`src/recognition/`，`None-ResNet-{None|BiLSTM}-CTC` 结构，与现有产物 `models/saved_models/OCR_ResNet_CTC/` 配置一致）：
 
 ```bash
-cd deep-text-recognition-benchmark
-python train.py --exp_name OCR_VGG_BiLSTM_CTC \
-    --train_data ../data/easyocr_train_lmdb --valid_data ../data/easyocr_train_lmdb \
-    --select_data / --batch_ratio 1.0 \
-    --batch_size 16 --workers 0 --batch_max_length 25 --imgH 32 --imgW 100 \
-    --Transformation None --FeatureExtraction VGG --SequenceModeling BiLSTM --Prediction CTC \
-    --character '-0123456789.' \
-    --saved_model ../models/ocr_pretrained_model/None-VGG-BiLSTM-CTC.pth
+python train/train_recognition.py --name OCR_ResNet_CTC \
+    --batch 64 --num-iter 300000 --val-interval 2000 \
+    --seq-modeling None --character '-0123456789' \
+    --saved-model models/saved_models/OCR_ResNet_CTC/best_accuracy.pth   # 可选续训起点，默认从头训练
 ```
 
-- 字符表 `-0123456789.` 覆盖表盘刻度的负数、小数与负号（12 字符 + CTCblank = **13 类**，与 `saved_models/OCR_VGG_BiLSTM_CTC/opt.txt` 中 `num_class: 13` 一致）；`--saved_model` 为可选续训起点。
-- 输入为 1 通道灰度图（`create_lmdb_dataset.py` 生成 LMDB 时已转灰度），`--rgb` 不要开。
-- 产物在 `deep-text-recognition-benchmark/saved_models/<exp_name>/`（`best_accuracy.pth`、`best_norm_ED.pth`、`iter_*.pth`）。
+- 字符表 `-0123456789`（11 字符 + CTCblank = **12 类**，与 `models/saved_models/OCR_ResNet_CTC/` 中 `num_class: 12` 一致）。
+- 输入为 1 通道灰度图（prepare_recognition.py 裁剪时已转灰度），`--rgb` 不要开。
+- 产物在 `models/saved_models/<name>/`（`best_accuracy.pth`、`best_norm_ED.pth`、`iter_*.pth`、`opt.txt`、`log_train.txt`）。
+- 评测（对应原 test.py）：`python train/train_recognition.py --eval-only --saved-model models/saved_models/<name>/best_accuracy.pth`，输出 word accuracy / NED / confidence。
+- 推理：`python scripts/infer_recognition.py --image-folder <文本图片文件夹> --saved-model models/saved_models/<name>/best_accuracy.pth`。
 
 **4. 训练产物接入 EasyOCR**（custom_model.md 三件套规则）：
 
 ```bash
 # 训练出的 best_accuracy.pth 重命名 yourmodel.pth，与 yourmodel.yaml + yourmodel.py 同名配套
 mkdir -p ~/.EasyOCR/model ~/.EasyOCR/user_network
-cp saved_models/OCR_VGG_BiLSTM_CTC/best_accuracy.pth ~/.EasyOCR/model/yourmodel.pth
+cp models/saved_models/OCR_ResNet_CTC/best_accuracy.pth ~/.EasyOCR/model/yourmodel.pth
 cp yourmodel.yaml yourmodel.py ~/.EasyOCR/user_network/
 ```
 

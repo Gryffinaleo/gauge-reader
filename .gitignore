@@ -17,12 +17,11 @@ venv/
 # 模型产物：训练输出与下载的预训练权重（train/*.py 可重新训练）
 /models/
 *.pt
+/.zcode/
+*.pth
 
-# 下载的参考压缩包
-/docs/*.zip
-
-# SyncG Blender 工程源码（体积大，含 4K 贴图，可重新下载）
-/docs/SyncG-source-code/
+# 下载的参考压缩包及源码
+/docs/
 
 # 数据下载脚本（含本地路径，不入库）
 /src/utils/dataset_downloader.py
