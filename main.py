@@ -1,7 +1,6 @@
 """
 Example usage:
-    python main.py --image data/test_image_0.jpg data/test_image_1.jpg
-    python main.py --image data/SyncG-dataset/images/test/sync_16000.jpg --backend openvino --device AUTO
+    python main.py --image data/test_image_0.jpg data/test_image_1.jpg --backend openvino --device AUTO
     python main.py --image <picture> --det-weights <weight> --pose-weights <weight> --text-det-weights <weight> --recog-checkpoint <checkpoint> --backend <torch/openvino> --device <device> --conf <conf> --td-conf <td_conf> --save-viz <viz_dir>
 """
 import argparse
