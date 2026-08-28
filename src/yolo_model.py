@@ -1,10 +1,7 @@
 from ultralytics import YOLO
 from pathlib import Path
 
-from ultralytics import YOLO
-from pathlib import Path
-
-model_name = "yolo26n.pt"  # 默认使用 YOLO26n 预训练权重
+model_name = "yolo26n.pt"
 
 class YOLOModel:
     def __init__(self, model_name=model_name, device="cpu"):

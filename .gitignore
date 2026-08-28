@@ -24,10 +24,7 @@ venv/
 /docs/
 
 # 数据下载脚本（含本地路径，不入库）
-/src/utils/dataset_downloader.py
-
-# vendored 第三方源码（体积大，自行克隆，见 README「第三方依赖获取」）
-/deep-text-recognition-benchmark/
+/src/dataset_downloader.py
 
 # 编辑器 / 系统
 .idea/

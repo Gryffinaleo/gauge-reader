@@ -1,7 +1,7 @@
 [project]
 name = "gauge-reader"
 version = "0.1.0"
-description = "Pointer pressure gauge automatic reading system (detection + pose + OCR)"
+description = "Pointer pressure gauge automatic reading system (detection + pose + text detection)"
 requires-python = ">=3.10"
 
 # 依赖由 conda 环境统一管理（见 yolomodel.yaml / requirements.txt），此处不重复声明
