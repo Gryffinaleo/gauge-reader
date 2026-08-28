@@ -1,6 +1,6 @@
 """
-python train/train_yolo.py --yaml data/minibatch_yolo/detect.yaml --model yolo26n.pt --name minibatch_detect_yolo26 --epochs 150 --device xpu
-python train/train_yolo.py --yaml data/minibatch_yolo/obb.yaml --model yolo26n-obb.pt --name minibatch_obb_yolo26 --epochs 200 --device xpu
+python train/train_yolo.py --yaml data/minibatch_yolo/detect.yaml --model yolo26n.pt --name minibatch_detect_yolo26 --epochs 200 --device 0
+python train/train_yolo.py --yaml data/minibatch_yolo/obb.yaml --model yolo26n-obb.pt --name minibatch_obb_yolo26 --epochs 300 --device 1
 """
 import argparse
 import os
