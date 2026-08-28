@@ -4,15 +4,11 @@ import random
 import shutil
 from pathlib import Path
 
-MINIBATCH = Path('data/minibatch')
-OUT_ROOT = Path('data/minibatch_yolo')
-VAL_RATIO = 0.2
-
 def parse_args():
     parser = argparse.ArgumentParser(description='Organize minibatch manual annotations into YOLO datasets')
-    parser.add_argument('--minibatch', default=str(MINIBATCH), help='minibatch root')
-    parser.add_argument('--out-root', default=str(OUT_ROOT), help='output root')
-    parser.add_argument('--val-ratio', type=float, default=VAL_RATIO, help='validation split ratio')
+    parser.add_argument('--minibatch', default=str(Path('data/minibatch')), help='minibatch root')
+    parser.add_argument('--out-root', default=str(Path('data/minibatch_yolo')), help='output root')
+    parser.add_argument('--val-ratio', type=float, default=0.2, help='validation split ratio')
     parser.add_argument('--seed', type=int, default=42, help='random seed for split')
     return parser.parse_args()
 
