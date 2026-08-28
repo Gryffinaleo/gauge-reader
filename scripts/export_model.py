@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """
-Export YOLO model to ONNX or OpenVINO format.
-ONNX 导出成功后，自动生成 X-AnyLabeling 模型配置 yaml（与 onnx 同目录）。
-
-用法：
-    python scripts/export_model.py --weights models/minibatch_obb_yolo26/weights/best.pt --format onnx
-    python scripts/export_model.py --weights models/minibatch_detect_yolo26/weights/best.pt --format onnx \
-        --name clock_detect --conf-threshold 0.3
+Example:
+python scripts/export_model.py --weights models/minibatch_detect_yolo26/weights/best.pt --format onnx --name clock_detect --conf-threshold 0.3
+python scripts/export_model.py --weights models/minibatch_obb_yolo26/weights/best.pt --format onnx --name obb_detect --conf-threshold 0.3
 """
 
 import argparse
@@ -15,12 +11,10 @@ from pathlib import Path
 
 from ultralytics import YOLO
 
-# ultralytics task -> X-AnyLabeling 模型类型（YOLO26 端到端输出格式）
 ANYLABELING_TYPE = {
     'detect': 'yolo26',
     'obb': 'yolo26_obb',
 }
-
 
 def parse_args():
     parser = argparse.ArgumentParser(description="ONNX/OpenVINO export + X-AnyLabeling YAML generation")
@@ -38,23 +32,18 @@ def parse_args():
                         help="Max detections written into the yaml (yolo26 end2end)")
     return parser.parse_args()
 
-
 def make_valid_name(name: str) -> str:
     """X-AnyLabeling 要求 name 为单段 [A-Za-z0-9._-]。"""
     cleaned = re.sub(r'[^A-Za-z0-9._-]', '_', name)
     return cleaned or 'model'
 
-
 def default_name(weights_path: Path) -> str:
-    """从权重路径推断：models/<run>/weights/best.pt -> <run>；否则取文件 stem。"""
     if weights_path.parent.name == 'weights' and weights_path.parent.parent.name:
         return weights_path.parent.parent.name
     return weights_path.stem
 
 
-def generate_anylabeling_yaml(model, onnx_path: Path, name: str,
-                              conf_threshold: float = 0.25, max_det: int = 300):
-    """导出 ONNX 后生成 X-AnyLabeling 模型配置 yaml（与 onnx 同目录），返回 yaml 路径或 None。"""
+def generate_anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float = 0.25, max_det: int = 300):
     task = model.task
     if task not in ANYLABELING_TYPE:
         print(f"[skip] task '{task}' has no X-AnyLabeling type mapping (supported: {sorted(ANYLABELING_TYPE)})")
@@ -80,7 +69,6 @@ def generate_anylabeling_yaml(model, onnx_path: Path, name: str,
     yaml_path.write_text(content, encoding='utf-8')
     print(f'✅ X-AnyLabeling config generated: {yaml_path}')
     return yaml_path
-
 
 def main():
     args = parse_args()
@@ -109,11 +97,9 @@ def main():
         ))
         print(f"✅Successfully exported: {export_path}")
         if fmt == 'onnx':
-            generate_anylabeling_yaml(model, export_path, name,
-                                      conf_threshold=args.conf_threshold, max_det=args.max_det)
+            generate_anylabeling_yaml(model, export_path, name, conf_threshold=args.conf_threshold, max_det=args.max_det)
         else:
             print('[info] X-AnyLabeling config yaml is only generated for ONNX format')
-
 
 if __name__ == "__main__":
     main()
