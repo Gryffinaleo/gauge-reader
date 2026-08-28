@@ -12,7 +12,7 @@ venv/
 !.env.example
 
 # 数据集：下载/生成产物，体积大，不入库（scripts/*.py 可重新生成）
-/data/
+/data/Dataset
 
 # 模型产物：训练输出与下载的预训练权重（train/*.py 可重新训练）
 /models/
