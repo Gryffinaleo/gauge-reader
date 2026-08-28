@@ -17,7 +17,7 @@ def parse_args():
     parser.add_argument('--yaml', type=str, required=True, help='Path to dataset.yaml')
     parser.add_argument('--model', type=str, required=True, help='Model weights (e.g. yolo26n.pt / yolo26n-obb.pt / yolo26n-pose.pt; missing official weights auto-download)')
     parser.add_argument('--name', type=str, required=True, help='Experiment name, results saved under project/name')
-    parser.add_argument('--device', type=str, default='xpu', choices=['cpu', 'cuda', 'xpu'])
+    parser.add_argument('--device', type=str, default='xpu', help='Device: cpu, cuda, xpu, or multi-NVIDIA-GPU like "0,1"')
     parser.add_argument('--epochs', type=int, default=100, help='Number of training epochs')
     parser.add_argument('--batch', type=int, default=-1, help='Batch size, -1 = auto')
     parser.add_argument('--imgsz', type=int, default=640, help='Input image size (square)')
