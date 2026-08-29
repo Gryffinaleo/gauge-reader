@@ -32,6 +32,10 @@ class YOLOModel:
         metrics = self.model.val(data=data_yaml, device=self.device)
         return metrics
 
-    def predict(self, image_path, conf_threshold=0.25):
+    def predict(self, image_path, conf_threshold=0.25, names=None):
         results = self.model(image_path, conf=conf_threshold, device=self.device)
+        if names:
+            # 覆盖结果里的类名（如 OBB 模型内嵌 names 与标签类序不一致时），不影响模型本身
+            for r in results:
+                r.names = {i: n for i, n in enumerate(names)}
         return results

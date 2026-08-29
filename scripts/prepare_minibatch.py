@@ -13,13 +13,13 @@ def parse_args():
     return parser.parse_args()
 
 def class_names_from(img_dir):
+    classes_txt = list(img_dir.glob('classes*.txt')) + list(img_dir.parent.glob('classes*.txt'))
+    if classes_txt:
+        return classes_txt[0].read_text(encoding='utf-8').split()
     json_files = sorted(img_dir.glob('*.json'))
     if json_files:
         shapes = json.loads(json_files[0].read_text(encoding='utf-8'))['shapes']
         return list(dict.fromkeys(s['label'] for s in shapes))
-    classes_txt = list(img_dir.glob('classes*.txt'))
-    if classes_txt:
-        return classes_txt[0].read_text(encoding='utf-8').split()
     return []
 
 def organize(task, img_dir, lbl_dir, out_root, val_ratio, seed):

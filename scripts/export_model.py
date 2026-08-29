@@ -30,10 +30,11 @@ def parse_args():
                         help="Confidence threshold written into the yaml")
     parser.add_argument("--max-det", type=int, default=300,
                         help="Max detections written into the yaml (yolo26 end2end)")
+    parser.add_argument("--classes", type=str, default=None,
+                        help="Comma-separated class names in id order, overrides model.names (e.g. scale,center,pointor)")
     return parser.parse_args()
 
 def make_valid_name(name: str) -> str:
-    """X-AnyLabeling 要求 name 为单段 [A-Za-z0-9._-]。"""
     cleaned = re.sub(r'[^A-Za-z0-9._-]', '_', name)
     return cleaned or 'model'
 
@@ -42,8 +43,7 @@ def default_name(weights_path: Path) -> str:
         return weights_path.parent.parent.name
     return weights_path.stem
 
-
-def generate_anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float = 0.25, max_det: int = 300):
+def generate_anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float = 0.25, max_det: int = 300, classes_override=None):
     task = model.task
     if task not in ANYLABELING_TYPE:
         print(f"[skip] task '{task}' has no X-AnyLabeling type mapping (supported: {sorted(ANYLABELING_TYPE)})")
@@ -52,7 +52,9 @@ def generate_anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold:
     if not names:
         print('[skip] model.names unavailable, cannot generate classes list')
         return None
-    classes = [names[i] for i in sorted(names)]
+    classes = classes_override or [names[i] for i in sorted(names)]
+    if classes_override and len(classes_override) != len(names):
+        print(f"[warn] --classes 数量 ({len(classes_override)}) 与模型类别数 ({len(names)}) 不一致，请核对类序")
 
     yaml_path = onnx_path.with_suffix('.yaml')
     content = (
@@ -86,6 +88,7 @@ def main():
         formats.append("openvino")
 
     name = make_valid_name(args.name or default_name(weights_path))
+    classes_override = args.classes.split(',') if args.classes else None
 
     for fmt in formats:
         print(f"\nExported as {fmt.upper()} ...")
@@ -97,7 +100,7 @@ def main():
         ))
         print(f"✅Successfully exported: {export_path}")
         if fmt == 'onnx':
-            generate_anylabeling_yaml(model, export_path, name, conf_threshold=args.conf_threshold, max_det=args.max_det)
+            generate_anylabeling_yaml(model, export_path, name, conf_threshold=args.conf_threshold, max_det=args.max_det, classes_override=classes_override)
         else:
             print('[info] X-AnyLabeling config yaml is only generated for ONNX format')
 
