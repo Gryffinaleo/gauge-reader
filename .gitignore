@@ -13,18 +13,12 @@ venv/
 
 # 数据集：下载/生成产物，体积大，不入库（scripts/*.py 可重新生成）
 /data/Dataset
+/data/minibatch-2
 
 # 模型产物：训练输出与下载的预训练权重（train/*.py 可重新训练）
-/models/
-*.pt
 /.zcode/
+*.pt
 *.pth
-
-# 下载的参考压缩包及源码
-/docs/
-
-# 数据下载脚本（含本地路径，不入库）
-/src/dataset_downloader.py
 
 # 编辑器 / 系统
 .idea/
