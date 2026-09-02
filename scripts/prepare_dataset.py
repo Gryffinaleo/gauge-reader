@@ -5,9 +5,9 @@ import shutil
 from pathlib import Path
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='Organize minibatch manual annotations into YOLO datasets')
-    parser.add_argument('--minibatch', default=str(Path('data/minibatch')), help='minibatch root')
-    parser.add_argument('--out-root', default=str(Path('data/minibatch_yolo')), help='output root')
+    parser = argparse.ArgumentParser(description='Organize manual annotations into YOLO datasets')
+    parser.add_argument('--dataset', default=str(Path('dataset')), help='dataset root')
+    parser.add_argument('--out-root', default=str(Path('dataset_yolo')), help='output root')
     parser.add_argument('--val-ratio', type=float, default=0.2, help='validation split ratio')
     parser.add_argument('--seed', type=int, default=42, help='random seed for split')
     return parser.parse_args()
@@ -49,7 +49,7 @@ def organize(task, img_dir, lbl_dir, out_root, val_ratio, seed):
 
 def write_yaml(path, task, counts, class_names):
     path.write_text(
-        f'# {task} dataset from data/minibatch manual annotations\n'
+        f'# {task} dataset manual annotations\n'
         f'path: {path.parent.resolve().as_posix()}\n'
         f'train: {task}/images/train\n'
         f'val: {task}/images/val\n'
@@ -60,7 +60,7 @@ def write_yaml(path, task, counts, class_names):
 
 def main():
     args = parse_args()
-    mb = Path(args.minibatch)
+    mb = Path(args.dataset)
     out = Path(args.out_root)
 
     det_counts, det_names = organize(
