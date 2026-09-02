@@ -11,17 +11,21 @@ venv/
 .env.*
 !.env.example
 
-# 模型产物：训练输出与下载的预训练权重（train/*.py 可重新训练）
+# 数据集
+/dataset/
+/dataset_yolo/
+
+# 模型产物
 /.zcode/
 /models/
 # *.pt
 # *.pth
 
-# 参考文章：用于对比近年最新模型的训练产物
+# 参考文章
 /references/
 /docs/
 
-# 编辑器 / 系统
+# 编辑器/系统
 .idea/
 .vscode/
 .DS_Store

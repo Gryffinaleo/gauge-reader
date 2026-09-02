@@ -68,7 +68,7 @@ conda env create -f environment_linux.yaml   # 若设备中存在NVIDIA GPU，�
 2. **转换数据集**：
 
    ```bash
-   python scripts/prepare_ydataset.py
+   python scripts/prepare_dataset.py
    ```
 
 3. **训练**：
