@@ -7,7 +7,8 @@ from pathlib import Path
 def parse_args():
     parser = argparse.ArgumentParser(description='Organize manual annotations into YOLO datasets')
     parser.add_argument('--dataset', default=str(Path('dataset')), help='dataset root')
-    parser.add_argument('--out-root', default=str(Path('dataset_yolo')), help='output root')
+    parser.add_argument('--out-root', default=None,
+                        help='YOLO dataset output root (default: <dataset>/dataset_yolo)')
     parser.add_argument('--val-ratio', type=float, default=0.2, help='validation split ratio')
     parser.add_argument('--seed', type=int, default=42, help='random seed for split')
     return parser.parse_args()
@@ -61,7 +62,9 @@ def write_yaml(path, task, counts, class_names):
 def main():
     args = parse_args()
     mb = Path(args.dataset)
-    out = Path(args.out_root)
+    # YOLO 产物默认生成在数据根目录内（<dataset>/dataset_yolo），
+    # 与 README 训练命令中 dataset/dataset_yolo/*.yaml 的指向保持一致
+    out = Path(args.out_root) if args.out_root else mb / 'dataset_yolo'
 
     det_counts, det_names = organize(
         'detect', mb / 'full' / 'clock', mb / 'full' / 'labels', out, args.val_ratio, args.seed)

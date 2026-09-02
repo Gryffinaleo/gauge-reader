@@ -52,12 +52,14 @@ def main():
         f'Degrees={args.degrees}, HSV-V={args.hsv_v}, Mixup={args.mixup}, '
         f'AMP={amp_enabled}, Plots={plots_enabled}')
     print('=' * 60)
+    repo_root = Path(__file__).parent.parent
     model = YOLOModel(model_name=args.model, device=args.device)
     model.train(data_yaml=data_yaml, epochs=args.epochs, batch_size=args.batch, imgsz=args.imgsz,
                 amp=amp_enabled, plots=plots_enabled, patience=args.patience, cos_lr=args.cos_lr,
                 lrf=args.lrf, degrees=args.degrees, hsv_v=args.hsv_v, mixup=args.mixup,
-                project=Path(__file__).parent.parent / args.project, name=args.name)
-    weights_path = Path(args.project) / args.name / 'weights' / 'best.pt'
+                project=repo_root / args.project, name=args.name)
+    # 训练输出固定落在仓库根目录的 project/name 下，验证权重路径须与之一致（不依赖当前工作目录）
+    weights_path = repo_root / args.project / args.name / 'weights' / 'best.pt'
     if weights_path.exists():
         metrics = model.validate(data_yaml, str(weights_path))
         print(f'\nValidation Metrics: {metrics}')

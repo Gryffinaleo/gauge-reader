@@ -83,8 +83,8 @@ conda env create -f environment_linux.yaml   # 若设备中存在NVIDIA GPU，�
 训练命令示例：
 
    ```bash
-   python train/train_yolo.py --yaml dataset/minibatch_yolo/detect.yaml --model yolo26n.pt --name detect_yolo26 --epochs 200 --device 0
-   python train/train_yolo.py --yaml dataset/minibatch_yolo/obb.yaml --model yolo26n-obb.pt --name obb_yolo26 --epochs 150 --device xpu
+   python train/train_yolo.py --yaml dataset/dataset_yolo/detect.yaml --model yolo26n.pt --name detect_yolo26 --epochs 200 --device 0
+   python train/train_yolo.py --yaml dataset/dataset_yolo/obb.yaml --model yolo26n-obb.pt --name obb_yolo26 --epochs 150 --device xpu
    ```
 
 1. **推理演示**：打开 `notebook/inference.ipynb`，设置权重路径后运行；OpenVINO 代码块演示关键点（pose）与文本定位两个模型的 OpenVINO 推理（首次运行自动导出到 `*_openvino_model/` 目录）。
