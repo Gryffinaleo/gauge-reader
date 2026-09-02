@@ -19,6 +19,7 @@ venv/
 # 模型产物：训练输出与下载的预训练权重（train/*.py 可重新训练）
 /.zcode/
 /models/
+/docs/
 # *.pt
 # *.pth
 
