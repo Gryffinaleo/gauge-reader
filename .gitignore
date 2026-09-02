@@ -13,7 +13,6 @@ venv/
 
 # 数据集
 /dataset/
-/dataset_yolo/
 
 # 模型产物
 /.zcode/
