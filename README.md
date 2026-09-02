@@ -6,7 +6,7 @@
 
 ```bash
 gauge-reader/
-├── dataset/                       # 数据集
+├── gauge_reader_dataset/          # 从远程下载的数据集
 ├── models/                        # 训练输出与预训练权重
 │   ├── detection_yolo26/          # 检测训练结果
 │   ├── pose_yolo26/               # 姿态训练结果
