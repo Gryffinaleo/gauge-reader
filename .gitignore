@@ -16,7 +16,7 @@ venv/
 
 # 模型产物
 /.zcode/
-/models/
+# /models/
 # *.pt
 # *.pth
 
