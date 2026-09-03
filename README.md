@@ -36,13 +36,20 @@ git pull origin master
 
 对于采用Intel XPU的设备，请确保运行前已安装最新的NPU驱动、oneAPI和OpenVINO，详情请参照[OpenVINO下载界面](https://www.intel.cn/content/www/cn/zh/support/articles/000057226/software/development-software.html)
 
-创建虚拟环境，请运行：
+在含有Intel XPU的设备中创建虚拟环境，请运行以下命令：
+
+```bash
+conda update conda
+conda env create -f environment_xpu.yaml
+```
+
+若使用NVIDIA GPU，请使用以下命令创建环境：
 
 ```bash
 nvcc -V                                      # 确保设备中安装有NVIDIA GPU
-conda update conda
-conda env create -f environment_windows.yaml # 若设备中存在Intel XPU，运行此命令
-conda env create -f environment_linux.yaml   # 若设备中存在NVIDIA GPU，运行此命令
+conda env create -n gauge-reader python=3.10
+conda activate gauge-reader
+pip install -r requirements_nvidia.txt
 ```
 
 ## 运行方式
@@ -63,6 +70,13 @@ conda env create -f environment_linux.yaml   # 若设备中存在NVIDIA GPU，�
    ```git
       git lfs install
       git clone https://oauth2:ms-5d741532-9230-4f03-bd3f-6001814db630@www.modelscope.cn/datasets/ShanghaiSnake/gauge_reader_dataset.git
+      git lfs pull
+   ```
+
+   - 随后，将所下载的数据集保存到项目目录中，并重命名为dataset
+
+   ```bash
+      cp -r gauge_reader_dataset /path/to/gauge-reader/dataset
    ```
 
 2. **转换数据集**：
