@@ -36,6 +36,7 @@ stages:
 
   registry:          # 表型参数表（S3 回退模式）
     file: configs/gauge_registry.yaml
+    entry: default         # auto 模式回退 / registry 模式使用的表型名
 
 output:
   viz: true

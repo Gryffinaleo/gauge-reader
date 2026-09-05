@@ -62,12 +62,17 @@ class DialGeometry:
 
 @dataclass
 class ScaleMark:
-    """S3 输出：一个带数值的刻度（角度↔数值配对）。"""
+    """S3 输出：一个带数值的刻度（角度↔数值配对）。
+
+    s_coord：可选的预计算扫程坐标（value 增大方向的累积角度，单位度）。
+    参数表直读时由 registry 直接给出（OCR 路径由 S4 解缠绕自动推导）。
+    """
 
     angle_deg: float
     value: float | None = None
     text: str | None = None
     source: str = ""  # "ocr" / "registry"
+    s_coord: float | None = None
 
 
 @dataclass

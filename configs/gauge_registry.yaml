@@ -1,0 +1,25 @@
+# 表型参数表：已知表型的量程与刻度弧段（S3 回退/直读模式）。
+# 角度为数学角约定（y 向上、逆时针、0°=右），start 为 value_min 对应方向，
+# 指针随读数增大沿 start - sweep 方向旋转。
+# scale_source: registry 时使用 entries 中指定的表型；auto 时仅在 OCR 失败后启用。
+entries:
+  default:
+    value_min: 0.0
+    value_max: 1.6
+    unit: MPa
+    start_angle_deg: 225.0
+    sweep_deg: 270.0
+
+  gauge_0_2p5:
+    value_min: 0.0
+    value_max: 2.5
+    unit: MPa
+    start_angle_deg: 225.0
+    sweep_deg: 270.0
+
+  gauge_0_10:
+    value_min: 0.0
+    value_max: 10.0
+    unit: MPa
+    start_angle_deg: 225.0
+    sweep_deg: 270.0
