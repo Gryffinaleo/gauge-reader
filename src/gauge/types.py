@@ -23,6 +23,15 @@ DETECT_CLASS_NAMES = ("clock",)
 
 
 @dataclass
+class ObbBox:
+    """S0 OBB 输出：裁剪图上的一个旋转框。"""
+
+    cls_id: int
+    quad: np.ndarray  # (4, 2) 像素坐标
+    conf: float
+
+
+@dataclass
 class DialDetection:
     """S0 输出：全图中的一个表盘。"""
 

@@ -53,7 +53,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Config(dict):
-    """支持点路径取值的配置字典。"""
+    """支持点路径取值的配置字典；无参构造时使用内置默认值。"""
+
+    def __init__(self, data: dict | None = None):
+        super().__init__(data if data is not None else copy.deepcopy(DEFAULTS))
 
     def get(self, path: str, default: Any = None) -> Any:  # type: ignore[override]
         node: Any = self
