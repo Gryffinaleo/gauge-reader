@@ -23,6 +23,8 @@ from gauge.utils import atan2_math, dir_from_angle_deg
 logger = logging.getLogger(__name__)
 
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_MAX_TEXT_LEN = 5   # 刻度数字最长 5 字符（如 -1.25）；更长的必是成排数字误合并
+_MAX_VALUE = 1e4    # 数值上限（压力表刻度不可能是上万）
 _engine = None
 
 
@@ -53,10 +55,13 @@ def _ocr_image(img: np.ndarray, min_score: float) -> list[tuple[np.ndarray, str,
     polys = data.get("rec_polys", data.get("dt_polys", []))
     out = []
     for text, score, poly in zip(texts, scores, polys):
-        if score < min_score or not _NUM_RE.match(str(text).strip()):
+        text = str(text).strip()
+        if score < min_score or len(text) > _MAX_TEXT_LEN or not _NUM_RE.match(text):
+            continue
+        if abs(float(text)) > _MAX_VALUE:
             continue
         center = np.mean(np.asarray(poly, dtype=float).reshape(-1, 2), axis=0)
-        out.append((center, str(text).strip(), float(score)))
+        out.append((center, text, float(score)))
     return out
 
 

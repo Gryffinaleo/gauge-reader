@@ -42,7 +42,7 @@ DEFAULTS: dict = {
             "scale_source": "auto",
             "min_pairs": 3,
             "max_residual_fs": 0.02,
-            "min_span_ratio": 0.6,
+            "min_span_ratio": 0.5,
             "ransac_iter": 200,
         },
         "registry": {"file": "configs/gauge_registry.yaml"},
