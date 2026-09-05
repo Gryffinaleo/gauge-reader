@@ -66,9 +66,8 @@ def test_nonlinear_scale_rejected():
     pose = PointerPose(angle_deg=gt["pointer_angle_deg"])
     _, value, reason = run_calibration(pose, marks, Config())
     assert value is None
-    # 二次刻度上任意两点线最多含 2 个内点 → 被内点数下限拦下；
-    # 若内点 ≥3 则被网格校验拦下。两种拒识都合法。
-    assert ("非等差" in reason) or ("有效刻度不足" in reason)
+    # 二次刻度可能被拦在任一道防线：内点数下限 / 覆盖度 / 网格校验
+    assert ("非等差" in reason) or ("有效刻度不足" in reason) or ("覆盖不足" in reason)
 
 
 def test_registry_two_point_exact():

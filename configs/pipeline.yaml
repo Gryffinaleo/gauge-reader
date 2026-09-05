@@ -31,7 +31,8 @@ stages:
   calibration:       # S4 标定与读数
     scale_source: auto      # auto | ocr | registry
     min_pairs: 3
-    max_residual_fs: 0.01   # 拟合残差上限（占满量程比例）
+    max_residual_fs: 0.02   # 拟合残差上限（占满量程比例；容 2~3° 的刻度角噪声）
+    min_span_ratio: 0.6     # 内点扫程须覆盖全部刻度扫程的比例（防局部线性段误标定）
     ransac_iter: 200
 
   registry:          # 表型参数表（S3 回退模式）

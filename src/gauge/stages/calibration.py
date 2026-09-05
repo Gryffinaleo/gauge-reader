@@ -68,6 +68,14 @@ def run_calibration(
 
     cal = _fit_line(s_arr[idx], values[idx], [pairs[k] for k in idx], source="ocr")
 
+    # 覆盖度检查：内点须支撑足够长的扫程，防止在局部线性段上标定
+    # （如非线性刻度的尾部、成片误读留下的短弧段）
+    span_all = float(s_arr.max() - s_arr.min())
+    span_in = float(s_arr[idx].max() - s_arr[idx].min())
+    min_ratio = float(cfg.get("stages.calibration.min_span_ratio", 0.6))
+    if span_all > 1e-9 and span_in < min_ratio * span_all:
+        return None, None, f"标定覆盖不足（内点扫程占比 {span_in / span_all:.0%} < {min_ratio:.0%}）"
+
     # 等差网格校验：内点数值应落在 v0 + k*step 的公共网格上
     # （允许 OCR 漏读造成的 k 跳空，但不容忍脱格的误读/非线性刻度）
     if len(idx) >= 3:

@@ -53,7 +53,9 @@ def make_obb_boxes(gt, rng=None, noise_px=0.0, n_outliers=0, pointer_angle=None)
     dx, dy = dir_from_angle_deg(ang_p)
     tip = (cx + dx * R * 0.78, cy + dy * R * 0.78)
     tail = (cx - dx * R * 0.15, cy - dy * R * 0.15)
-    boxes.append(ObbBox(CLASS_POINTER, quad_between(jitter(tip), jitter(tail), R * 0.008, R * 0.030), 0.9))
+    # 模型预测的指针四边形近似平行四边形（两端都较宽），与真实推理输出一致；
+    # 该形状会使"最长对角线法"偏差 atan(w/2/len)≈6°，用于锁定长边中点轴算法。
+    boxes.append(ObbBox(CLASS_POINTER, quad_between(jitter(tip), jitter(tail), R * 0.10, R * 0.10), 0.9))
 
     for k in range(n_outliers):  # 离群刻度（模拟误检）
         dx, dy = dir_from_angle_deg(ang_p + 15 + k * 17)

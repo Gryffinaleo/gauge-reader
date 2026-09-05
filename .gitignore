@@ -14,6 +14,9 @@ venv/
 # 数据集
 /dataset/
 
+# 流水线输出（读数结果/可视化/合成图）
+/outputs/
+
 # 模型产物
 /.zcode/
 # /models/

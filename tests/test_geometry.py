@@ -49,6 +49,20 @@ def test_pointer_angle_all_octants():
         assert diff < 1.5, f"target={target}, got={pose.angle_deg:.2f}"
 
 
+def test_pointer_axis_with_offset_parallelogram():
+    """回归测试：模型输出的指针四边形是带横向偏移的胖平行四边形
+    （来自合成集 synth_0048 的真实预测），最长对角线法会偏差 ~10°。"""
+    from gauge.types import CLASS_POINTER, ObbBox
+
+    _, gt = render_default(seed=1)
+    geo = DialGeometry(center=(320.0, 320.0), radius=gt["radius_px"], ticks=[], method="gt")
+    quad = np.array([[422.3, 198.3], [398.1, 141.0], [190.7, 228.6], [214.8, 285.9]])
+    pose = _obb_axis([ObbBox(CLASS_POINTER, quad, 0.95)], geo)
+    assert pose is not None
+    diff = abs((pose.angle_deg - 22.8 + 180) % 360 - 180)
+    assert diff < 1.0, f"got={pose.angle_deg:.2f}"
+
+
 def test_geometry_dispatch_and_pointer_via_config():
     img, gt = render_default(seed=7)
     boxes = make_obb_boxes(gt)

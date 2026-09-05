@@ -29,12 +29,8 @@ def parse_args():
 def get_hardware_info(device_str):
     cpu_name = platform.processor() or platform.machine()
     device_type = device_str.upper()
-    try:
-        total_mem = psutil.virtual_memory().total / (1024**3)
-        mem_str = f'{total_mem:.1f}GB'
-    except ImportError:
-        mem_str = 'N/A'
-    return cpu_name, device_type, mem_str
+    total_mem = psutil.virtual_memory().total / (1024**3)
+    return cpu_name, device_type, f'{total_mem:.1f}GB'
 
 def main():
     args = parse_args()

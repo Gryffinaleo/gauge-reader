@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
+导出已训练 YOLO26 权重为 ONNX/OpenVINO，并生成 X-AnyLabeling 自定义模型配置。
+
 Example:
-python scripts/export_model.py --weights models/minibatch_detect_yolo26/weights/best.pt --format onnx --name clock_detect --conf-threshold 0.3
-python scripts/export_model.py --weights models/minibatch_obb_yolo26/weights/best.pt --format onnx --name obb_detect --conf-threshold 0.3
+python scripts/export_model.py --weights models/detect_yolo26/weights/best.pt --format onnx --name clock_detect --conf-threshold 0.3
+python scripts/export_model.py --weights models/obb_yolo26/weights/best.pt --format onnx --name dial_obb --classes scale,center,pointer
 """
 
 import argparse
@@ -31,7 +33,7 @@ def parse_args():
     parser.add_argument("--max-det", type=int, default=300,
                         help="Max detections written into the yaml (yolo26 end2end)")
     parser.add_argument("--classes", type=str, default=None,
-                        help="Comma-separated class names in id order, overrides model.names (e.g. scale,center,pointor)")
+                        help="Comma-separated class names in id order, overrides model.names (e.g. scale,center,pointer)")
     return parser.parse_args()
 
 def make_valid_name(name: str) -> str:
@@ -81,28 +83,21 @@ def main():
     model = YOLO(str(weights_path))
     print(f"Loading model: {weights_path} (task={model.task})")
 
-    formats = []
-    if args.format in ("onnx"):
-        formats.append("onnx")
-    if args.format in ("openvino"):
-        formats.append("openvino")
-
     name = make_valid_name(args.name or default_name(weights_path))
     classes_override = args.classes.split(',') if args.classes else None
 
-    for fmt in formats:
-        print(f"\nExported as {fmt.upper()} ...")
-        export_path = Path(model.export(
-            format=fmt,
-            imgsz=args.imgsz,
-            device=args.device,
-            verbose=False
-        ))
-        print(f"✅Successfully exported: {export_path}")
-        if fmt == 'onnx':
-            generate_anylabeling_yaml(model, export_path, name, conf_threshold=args.conf_threshold, max_det=args.max_det, classes_override=classes_override)
-        else:
-            print('[info] X-AnyLabeling config yaml is only generated for ONNX format')
+    print(f"\nExported as {args.format.upper()} ...")
+    export_path = Path(model.export(
+        format=args.format,
+        imgsz=args.imgsz,
+        device=args.device,
+        verbose=False
+    ))
+    print(f"✅Successfully exported: {export_path}")
+    if args.format == 'onnx':
+        generate_anylabeling_yaml(model, export_path, name, conf_threshold=args.conf_threshold, max_det=args.max_det, classes_override=classes_override)
+    else:
+        print('[info] X-AnyLabeling config yaml is only generated for ONNX format')
 
 if __name__ == "__main__":
     main()

@@ -86,6 +86,13 @@ def run_ocr(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
         ScaleMark(angle_deg=atan2_math(c[1] - cy, c[0] - cx), value=float(t), text=t, source="ocr")
         for c, t, _ in kept_dets
     ]
+    # 吸附：数字框中心角有噪声，吸附到最近的 OBB 刻度线角（几何上更稳）
+    if geometry.ticks:
+        tol = _pairing_tol(geometry)
+        for m in marks:
+            nearest = min(geometry.ticks, key=lambda tk: abs(_ang_diff(m.angle_deg, tk.angle_deg)))
+            if abs(_ang_diff(m.angle_deg, nearest.angle_deg)) <= tol:
+                m.angle_deg = nearest.angle_deg
     marks.sort(key=lambda m: m.angle_deg)
     return marks
 

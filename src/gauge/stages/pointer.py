@@ -7,7 +7,6 @@ import numpy as np
 
 from gauge.types import CLASS_POINTER, DialGeometry, PointerPose
 from gauge.utils import atan2_math, dir_from_angle_deg
-from gauge.stages.geometry import _quad_corners
 
 
 def run_pointer(crop: np.ndarray, obb_boxes: list, geometry: DialGeometry, cfg) -> PointerPose | None:
@@ -22,18 +21,33 @@ def run_pointer(crop: np.ndarray, obb_boxes: list, geometry: DialGeometry, cfg) 
 
 
 def _obb_axis(obb_boxes: list, geometry: DialGeometry) -> PointerPose | None:
-    """指针 OBB 四边形最长对角线 = 针尾→针尖方向；远端（相对圆心）为针尖。"""
+    """指针角度 = 指针四边形两条"端边"（宽度方向）中点的连线方向。
+
+    模型预测的指针四边形常带横向偏移与梯形/平行四边形形变：
+    - 最长对角线会偏离真实轴 atan(宽/2/长)；
+    - 圆心→远端点会被四边形的横向偏移带偏；
+    - 端边中点连线的方向与轴平行，且差分天然抵消横向偏移，最稳。
+    轴的朝向由"离圆心更远的端边中点 = 针尖侧"确定。
+    """
     pointer_boxes = [b for b in obb_boxes if b.cls_id == CLASS_POINTER]
     if not pointer_boxes or geometry is None:
         return None
     box = max(pointer_boxes, key=lambda b: b.conf)
-    corners = box.quad.reshape(4, 2)
-    p, q = _quad_corners(corners)
+    q = box.quad.reshape(4, 2)
     cx, cy = geometry.center
-    d_p = float(np.hypot(p[0] - cx, p[1] - cy))
-    d_q = float(np.hypot(q[0] - cx, q[1] - cy))
-    tip, tail = (p, q) if d_p > d_q else (q, p)
-    angle = atan2_math(tip[1] - cy, tip[0] - cx)
+
+    # 两种对边配对：边长和更小的一组是指针宽度的"端边"
+    len_a = float(np.hypot(*(q[0] - q[1])) + np.hypot(*(q[2] - q[3])))
+    len_b = float(np.hypot(*(q[1] - q[2])) + np.hypot(*(q[3] - q[0])))
+    if len_a <= len_b:
+        e0, e1 = (q[0] + q[1]) / 2, (q[2] + q[3]) / 2
+    else:
+        e0, e1 = (q[1] + q[2]) / 2, (q[3] + q[0]) / 2
+
+    d0 = float(np.hypot(e0[0] - cx, e0[1] - cy))
+    d1 = float(np.hypot(e1[0] - cx, e1[1] - cy))
+    tip, tail = (e0, e1) if d0 > d1 else (e1, e0)
+    angle = atan2_math(tip[1] - tail[1], tip[0] - tail[0])
     return PointerPose(
         angle_deg=angle,
         tip=(float(tip[0]), float(tip[1])),
