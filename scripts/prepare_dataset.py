@@ -1,33 +1,109 @@
+"""把 LabelMe(X-AnyLabeling) 标注转换为 YOLO 格式并组织成 ultralytics 目录结构。
+
+流程：
+    1. 从 dataset/full/clock/*.json      转换 detect 标签（rectangle → "cls cx cy w h"）
+    2. 从 dataset/crops/clock/*.json     转换 obb 标签（rotation → "cls x1 y1 ... x4 y4"）
+    3. 按 train/val 划分复制到 dataset/dataset_yolo/<task>/{images,labels}/<split>/
+    4. 写出 detect.yaml / obb.yaml
+
+类别约定（与已训模型一致，代码层修正拼写 pointor→pointer）：
+    detect: 0=clock
+    obb:    0=scale, 1=center, 2=pointer
+若某张图没有 JSON，则回退使用同 stem 的既有 .txt 标签。
+"""
+
+from __future__ import annotations
+
 import argparse
 import json
 import random
 import shutil
 from pathlib import Path
 
+import cv2
+
+# LabelMe label → (task, class_id)
+LABEL_TO_CLS = {
+    'clock': ('detect', 0),
+    'scale': ('obb', 0),
+    'center': ('obb', 1),
+    'pointor': ('obb', 2),  # 数据集历史拼写
+    'pointer': ('obb', 2),
+}
+DETECT_NAMES = ['clock']
+OBB_NAMES = ['scale', 'center', 'pointer']
+
+
 def parse_args():
-    parser = argparse.ArgumentParser(description='Organize manual annotations into YOLO datasets')
-    parser.add_argument('--dataset', default=str(Path('dataset')), help='dataset root')
-    parser.add_argument('--out-root', default=None,
-                        help='YOLO dataset output root (default: <dataset>/dataset_yolo)')
-    parser.add_argument('--val-ratio', type=float, default=0.2, help='validation split ratio')
-    parser.add_argument('--seed', type=int, default=42, help='random seed for split')
-    return parser.parse_args()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('--dataset', default='dataset', help='数据集根目录')
+    ap.add_argument('--out-root', default=None, help='YOLO 输出根目录（默认 <dataset>/dataset_yolo）')
+    ap.add_argument('--val-ratio', type=float, default=0.2)
+    ap.add_argument('--seed', type=int, default=42)
+    return ap.parse_args()
 
-def class_names_from(img_dir):
-    classes_txt = list(img_dir.glob('classes*.txt')) + list(img_dir.parent.glob('classes*.txt'))
-    if classes_txt:
-        return classes_txt[0].read_text(encoding='utf-8').split()
-    json_files = sorted(img_dir.glob('*.json'))
-    if json_files:
-        shapes = json.loads(json_files[0].read_text(encoding='utf-8'))['shapes']
-        return list(dict.fromkeys(s['label'] for s in shapes))
-    return []
 
-def organize(task, img_dir, lbl_dir, out_root, val_ratio, seed):
+def rectangle_to_yolo(points, img_w, img_h):
+    """rectangle 两点 → 归一化 cx cy w h。"""
+    (x1, y1), (x2, y2) = points[0], points[1]
+    cx = (x1 + x2) / 2 / img_w
+    cy = (y1 + y2) / 2 / img_h
+    w = abs(x2 - x1) / img_w
+    h = abs(y2 - y1) / img_h
+    return f'0 {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}'
+
+
+def rotation_to_yolo(points, img_w, img_h, cls_id):
+    """rotation 四点 → 归一化八点 OBB 多边形，保持点序。"""
+    coords = []
+    for x, y in points[:4]:
+        coords += [x / img_w, y / img_h]
+    return str(cls_id) + ' ' + ' '.join(f'{c:.6f}' for c in coords)
+
+
+def convert_json(json_path: Path, task: str) -> tuple[str, tuple[int, int]] | None:
+    """把一个 LabelMe JSON 转成对应任务的 YOLO 文本；无该任务的标注时返回 None。"""
+    data = json.loads(json_path.read_text(encoding='utf-8'))
+    img = cv2.imread(str(json_path.with_suffix('.jpg')))
+    if img is None:
+        print(f'warning: 无法读取图片 {json_path.with_suffix(".jpg")}')
+        return None
+    img_h, img_w = img.shape[:2]
+
+    lines = []
+    for shape in data.get('shapes', []):
+        mapped = LABEL_TO_CLS.get(str(shape['label']).strip().lower())
+        if mapped is None or mapped[0] != task:
+            continue
+        _, cls_id = mapped
+        stype = shape.get('shape_type')
+        if task == 'detect' and stype == 'rectangle':
+            lines.append(rectangle_to_yolo(shape['points'], img_w, img_h))
+        elif task == 'obb' and stype == 'rotation':
+            lines.append(rotation_to_yolo(shape['points'], img_w, img_h, cls_id))
+    return ('\n'.join(lines) + '\n', (img_w, img_h)) if lines else None
+
+
+def prepare_task(task: str, img_dir: Path, out_root: Path, val_ratio: float, seed: int) -> dict:
     src_imgs = sorted(img_dir.glob('*.jpg'))
     if not src_imgs:
         raise FileNotFoundError(f'No images found in {img_dir}')
-    class_names = class_names_from(img_dir)
+
+    labels: dict[Path, str] = {}
+    for img_path in src_imgs:
+        json_path = img_path.with_suffix('.json')
+        if json_path.exists():
+            converted = convert_json(json_path, task)
+            if converted is not None:
+                labels[img_path], _ = converted
+                continue
+        # 回退：既有同名 txt（历史已转换产物）
+        legacy = img_dir.parent / 'labels' / (img_path.stem + '.txt')
+        if legacy.exists():
+            labels[img_path] = legacy.read_text(encoding='utf-8')
+        else:
+            print(f'warning: {img_path.name} 无可用 {task} 标注，跳过')
+    src_imgs = [p for p in src_imgs if p in labels]
 
     random.seed(seed)
     random.shuffle(src_imgs)
@@ -41,40 +117,31 @@ def organize(task, img_dir, lbl_dir, out_root, val_ratio, seed):
         out_lbl.mkdir(parents=True, exist_ok=True)
         for img in files:
             shutil.copy2(img, out_img / img.name)
-            lbl = lbl_dir / (img.stem + '.txt')
-            if lbl.exists():
-                shutil.copy2(lbl, out_lbl / lbl.name)
-            else:
-                print(f'warning: missing label for {img}')
-    return {k: len(v) for k, v in splits.items()}, class_names
+            (out_lbl / (img.stem + '.txt')).write_text(labels[img], encoding='utf-8')
 
-def write_yaml(path, task, counts, class_names):
-    path.write_text(
-        f'# {task} dataset manual annotations\n'
-        f'path: {path.parent.resolve().as_posix()}\n'
+    names = DETECT_NAMES if task == 'detect' else OBB_NAMES
+    yaml_path = out_root / f'{task}.yaml'
+    yaml_path.write_text(
+        f'# {task} dataset (converted from LabelMe JSON)\n'
+        f'path: {yaml_path.parent.resolve().as_posix()}\n'
         f'train: {task}/images/train\n'
         f'val: {task}/images/val\n'
-        f'nc: {len(class_names)}\n'
-        f"names: {class_names}\n",
+        f'nc: {len(names)}\n'
+        f'names: {names}\n',
         encoding='utf-8',
     )
+    counts = {k: len(v) for k, v in splits.items()}
+    print(f'{task}: {counts} classes={names} -> {yaml_path}')
+    return counts
+
 
 def main():
     args = parse_args()
-    mb = Path(args.dataset)
-    # YOLO 产物默认生成在数据根目录内（<dataset>/dataset_yolo），
-    # 与 README 训练命令中 dataset/dataset_yolo/*.yaml 的指向保持一致
-    out = Path(args.out_root) if args.out_root else mb / 'dataset_yolo'
+    ds_root = Path(args.dataset)
+    out = Path(args.out_root) if args.out_root else ds_root / 'dataset_yolo'
+    prepare_task('detect', ds_root / 'full' / 'clock', out, args.val_ratio, args.seed)
+    prepare_task('obb', ds_root / 'crops' / 'clock', out, args.val_ratio, args.seed)
 
-    det_counts, det_names = organize(
-        'detect', mb / 'full' / 'clock', mb / 'full' / 'labels', out, args.val_ratio, args.seed)
-    write_yaml(out / 'detect.yaml', 'detect', det_counts, det_names)
-    print(f'detect: {det_counts} classes={det_names} -> {out / "detect.yaml"}')
-
-    obb_counts, obb_names = organize(
-        'obb', mb / 'crops' / 'clock', mb / 'crops' / 'labels', out, args.val_ratio, args.seed)
-    write_yaml(out / 'obb.yaml', 'obb', obb_counts, obb_names)
-    print(f'obb: {obb_counts} classes={obb_names} -> {out / "obb.yaml"}')
 
 if __name__ == '__main__':
     main()

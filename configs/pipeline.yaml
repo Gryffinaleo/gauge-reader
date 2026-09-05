@@ -1,0 +1,42 @@
+# 指针式压力表读数流水线配置
+# 各阶段 method 字段选择实现，其余字段为该实现的参数。
+
+device: cpu          # cpu | xpu | 0（NVIDIA GPU 编号）
+
+stages:
+  detect:            # S0 表盘检测（YOLO26n detect）
+    weights: models/detect_yolo26/weights/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  obb:               # S0 第二级：表盘裁剪图上的三类 OBB（scale/center/pointer）
+    weights: models/obb_yolo26/weights/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  geometry:          # S1 表盘几何（传统 CV）
+    method: circle_fit    # circle_fit | hough
+    ransac_thresh_px: 3.0
+    min_ticks: 3
+    iters: 500
+
+  pointer:           # S2 指针角度
+    method: obb_axis      # obb_axis | polar_projection
+
+  ocr:               # S3 刻度数字识别
+    enabled: true
+    use_polar_unwrap_fallback: true
+    min_score: 0.6
+
+  calibration:       # S4 标定与读数
+    scale_source: auto      # auto | ocr | registry
+    min_pairs: 3
+    max_residual_fs: 0.01   # 拟合残差上限（占满量程比例）
+    ransac_iter: 200
+
+  registry:          # 表型参数表（S3 回退模式）
+    file: configs/gauge_registry.yaml
+
+output:
+  viz: true
+  save_dir: outputs
