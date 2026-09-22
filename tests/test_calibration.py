@@ -1,13 +1,10 @@
-"""S4 标定与读数测试。"""
-
+from gauge.algorithms.calibration import run_calibration
 from gauge.config import Config
-from gauge.stages.calibration import run_calibration
-from gauge.types import PointerPose, ScaleMark
+from gauge.structures import PointerPose, ScaleMark
 from _helpers import make_scale_marks, render_default
 
 
 def marks_at_values(gt, chosen_values, source="ocr", value_map=None):
-    """取 GT 中指定数值的刻度构造 marks（value_map 可篡改数值模拟 OCR 误读）。"""
     marks = []
     for t in gt["ticks"]:
         if t["value"] in chosen_values:

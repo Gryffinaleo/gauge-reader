@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gauge-reader"
+version = "0.2.0"
+description = "指针式压力表多阶段读数流水线：S0 检测 → S1 几何 → S2 指针 → S3 OCR/标定 → S4 读数"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "gauge-reader contributors" }]
+# 核心依赖只含经典算法所需（numpy/opencv/pyyaml），深度学习栈按需装 extras
+dependencies = [
+    "numpy>=2.2,<2.3",
+    "opencv-python>=4.10",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+yolo = ["ultralytics==8.4.112"]                                   # S0 检测/OBB 与训练
+ocr = ["paddlepaddle==3.3.1", "paddleocr==3.7.0"]                 # S3a 刻度数字识别
+export = ["onnx==1.22.0", "onnxruntime==1.23.2", "onnxslim==0.1.94", "openvino==2026.2.1"]  # 端侧导出
+data = ["modelscope==1.38.1"]                                     # 数据集下载
+train = ["psutil"]                                                # tools/train.py 硬件信息
+dev = ["pytest>=8.0", "ruff==0.6.9", "pre-commit>=3.0", "matplotlib>=3.8"]  # 测试/静态检查/notebook
+
+[tool.setuptools.packages.find]
+include = ["gauge*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

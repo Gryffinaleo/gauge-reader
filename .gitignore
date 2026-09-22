@@ -5,29 +5,35 @@ __pycache__/
 .ipynb_checkpoints/
 .venv/
 venv/
+*.egg-info/
+build/
+dist/
 
-# 环境与密钥
+# env/api
 .env
 .env.*
 !.env.example
 
-# 数据集
-/dataset/
+# dataset
+/data/
+/data/dataset_yolo/
 
-# 流水线输出（读数结果/可视化/合成图）
+# pipeline outputs
 /outputs/
 
-# 模型产物
-/.zcode/
-# /models/
-# *.pt
-# *.pth
+# weights
+/weights/
+*.pt
+*.pth
 
-# 参考文章
+# ZCode
+/.zcode/
+
+# references
 /references/
 /docs/
 
-# 编辑器/系统
+# system files
 .idea/
 .vscode/
 .DS_Store

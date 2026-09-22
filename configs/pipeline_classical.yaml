@@ -1,0 +1,20 @@
+# 全经典流水线 preset：零深度学习依赖，纯 OpenCV/NumPy 端到端出读数。
+# 用途：最基础机器视觉 baseline（调研报告 2.1 范式 A），一行配置可复现。
+# 配合：S0 hough 定位 → S1 hough 几何 → S2 极坐标投影 → S3 参数表直读。
+# 局限：表型须在 gauge_registry.yaml 登记；适合近正视角、表盘占比较大的图像。
+
+stages:
+  detect:
+    method: hough
+
+  geometry:
+    method: hough
+
+  pointer:
+    method: polar_projection
+
+  ocr:
+    enabled: false
+
+  calibration:
+    scale_source: registry
