@@ -1,7 +1,23 @@
+import importlib.util
+import sys
+from pathlib import Path
+
 import numpy as np
-from gauge.synth import GaugeSpec, render_gauge
-from gauge.structures import CLASS_CENTER, CLASS_POINTER, CLASS_SCALE, ObbBox, ScaleMark
-from gauge.utils import dir_from_angle_deg
+from gauge.render import GaugeSpec, render_gauge
+from gauge.core.types import CLASS_CENTER, CLASS_POINTER, CLASS_SCALE, ObbBox, ScaleMark
+from gauge.core.polar import dir_from_angle_deg
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+def load_gui_module():
+    name = "gauge_gui_under_test"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "gui" / "GUI.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 def quad_between(p_tip, p_tail, w_tip, w_tail) -> np.ndarray:
     dx, dy = np.array(p_tip, dtype=float) - np.array(p_tail, dtype=float)
@@ -50,7 +66,7 @@ def make_obb_boxes(gt, rng=None, noise_px=0.0, n_outliers=0, pointer_angle=None)
         boxes.append(ObbBox(CLASS_SCALE, quad_between(inner, outer, 4, 4), 0.5))
     return boxes
 
-def make_scale_marks(gt, angles=None, values=None, source="ocr"):
+def make_scale_marks(gt, angles=None, values=None, source="crnn"):
     ticks = gt["ticks"]
     if angles is None:
         angles = [t["angle_deg"] for t in ticks]
@@ -58,7 +74,6 @@ def make_scale_marks(gt, angles=None, values=None, source="ocr"):
         values = [t["value"] for t in ticks]
     return [ScaleMark(angle_deg=a, value=v, text=str(v), source=source)
             for a, v in zip(angles, values)]
-
 
 def render_default(seed=0, **spec_kw):
     spec = GaugeSpec(size=640, value_min=0.0, value_max=1.6, n_major=9,

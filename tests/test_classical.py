@@ -1,22 +1,19 @@
 from pathlib import Path
 
-from gauge.algorithms.detect import HoughDetector
+from gauge.stages.detect import HoughDetector
 from gauge.config import Config
 from gauge.pipeline import GaugeReadingPipeline
 from _helpers import render_default
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-
 def load_classical_pipeline() -> GaugeReadingPipeline:
     cfg = Config.load(REPO_ROOT / "configs" / "pipeline_classical.yaml")
     return GaugeReadingPipeline(cfg=cfg)
 
-
 def test_classical_preset_builds_hough_detector():
     pipe = load_classical_pipeline()
     assert isinstance(pipe.detector, HoughDetector)
-
 
 def test_hough_detector_localizes_dial():
     img, gt = render_default(seed=21)
@@ -26,7 +23,6 @@ def test_hough_detector_localizes_dial():
     x1, y1, x2, y2 = best.bbox
     cx, cy = gt["center_px"]
     assert x1 <= cx <= x2 and y1 <= cy <= y2
-
 
 def test_full_classical_pipeline_reads_value():
     img, gt = render_default(seed=22)

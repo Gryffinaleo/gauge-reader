@@ -2,10 +2,10 @@ import random
 
 import numpy as np
 
-from gauge.algorithms.geometry import _hough_geometry, _kasa_circle, run_geometry
-from gauge.algorithms.pointer import _obb_axis, _polar_projection, run_pointer
+from gauge.stages.geometry import _hough_geometry, _kasa_circle, run_geometry
+from gauge.stages.pointer import _obb_axis, _polar_projection, run_pointer
 from gauge.config import Config
-from gauge.structures import DialGeometry
+from gauge.core.types import DialGeometry
 from _helpers import make_obb_boxes, render_default
 
 def make_cfg(**geometry):
@@ -42,7 +42,7 @@ def test_pointer_angle_all_octants():
         assert diff < 1.5, f"target={target}, got={pose.angle_deg:.2f}"
 
 def test_pointer_axis_with_offset_parallelogram():
-    from gauge.structures import CLASS_POINTER, ObbBox
+    from gauge.core.types import CLASS_POINTER, ObbBox
 
     _, gt = render_default(seed=1)
     geo = DialGeometry(center=(320.0, 320.0), radius=gt["radius_px"], ticks=[], method="gt")
@@ -72,7 +72,7 @@ def test_polar_projection_fallback():
     assert diff < 2.0
 
 def test_hough_fallback_on_rendered_gauge():
-    from gauge.synth import GaugeSpec, render_gauge
+    from gauge.render import GaugeSpec, render_gauge
 
     spec = GaugeSpec(size=640, value_min=0.0, value_max=1.6, n_major=9, minor_per_major=4, pointer_value=0.9, seed=11)
     img, gt = render_gauge(spec)

@@ -1,46 +1,44 @@
-# 指针式压力表读数流水线配置（YOLO + PP-OCR 主线）
-# 各阶段 method 字段选择实现，其余字段为该实现的参数。
-# 全部配置项的默认值以 gauge/config.py 的 DEFAULTS 为唯一真源，本文件只写覆盖项。
-
-device: cpu          # cpu | xpu | 0（NVIDIA GPU 编号）
+# Pipeline config. Defaults live in gauge/config.py (single source of truth).
+device: cpu          # cpu | xpu | GPU index
 
 stages:
-  detect:            # S0 表盘检测：yolo=YOLO26 两级检测 | hough=纯 CV（见 pipeline_classical.yaml）
+  detect:            # S0: yolo (detect+OBB) | hough
     method: yolo
     weights: weights/detect_yolo26/best.pt
     conf: 0.25
     imgsz: 640
 
-  obb:               # S0 第二级：表盘裁剪图上的三类 OBB（scale/center/pointer）
+  obb:               # S0 second stage: OBB classes scale/center/pointer
     weights: weights/obb_yolo26/best.pt
     conf: 0.25
     imgsz: 640
 
-  geometry:          # S1 表盘几何（传统 CV）
-    method: circle_fit    # circle_fit | hough
+  geometry:          # S1: circle_fit | hough
+    method: circle_fit
     ransac_thresh_px: 3.0
     min_ticks: 3
     iters: 500
 
-  pointer:           # S2 指针角度
-    method: obb_axis      # obb_axis | polar_projection
+  pointer:           # S2: obb_axis | polar_projection
+    method: obb_axis
 
-  ocr:               # S3 刻度数字识别（深度学习路径）
-    enabled: true
-    use_polar_unwrap_fallback: true
-    min_score: 0.6
+  scale:             # S3: polar ring unwrap + CRNN
+    engine: crnn            # crnn | none
+    weights: weights/crnn_scale/best.pt
+    input_height: 32
+    input_width: 128
+    min_conf: 0.6
+    ring_in: 0.60
+    ring_out: 0.82
 
-  calibration:       # S4 标定与读数
-    scale_source: auto      # auto | ocr | registry
+  calibration:       # S4
+    scale_source: auto      # auto | crnn | registry
     min_pairs: 3
-    max_residual_fs: 0.02   # 拟合残差上限（占满量程比例；容 2~3° 的刻度角噪声）
-    min_span_ratio: 0.5     # 内点扫程须覆盖全部刻度扫程的比例（防局部线性段误标定）
+    max_residual_fs: 0.02   # residual limit as a fraction of full scale
+    min_span_ratio: 0.5
     ransac_iter: 200
-    pointer_margin_span: 0.15  # 指针允许超出标定扫程的比例（量程外推检查）
+    pointer_margin_span: 0.15
 
-  registry:          # 表型参数表（S3 回退模式，见 gauge/registry.py）
+  registry:          # gauge-type table
     file: configs/gauge_registry.yaml
-    entry: default         # auto 模式回退 / registry 模式使用的表型名
-
-output:
-  viz: true
+    entry: default

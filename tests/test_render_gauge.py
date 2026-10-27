@@ -1,5 +1,5 @@
 import math
-from gauge.synth import GaugeSpec, format_value, render_gauge, value_to_angle
+from gauge.render import GaugeSpec, format_value, render_gauge, value_to_angle
 
 def test_value_to_angle_roundtrip():
     spec = GaugeSpec(start_angle_deg=225.0, sweep_deg=270.0, value_min=0.0, value_max=1.6)

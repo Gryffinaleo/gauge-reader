@@ -1,0 +1,4 @@
+# Evaluation preset: no registry fallback; CRNN failure counts as failure.
+stages:
+  calibration:
+    scale_source: crnn

@@ -1,6 +1,0 @@
-# 合成评测专用配置：禁用参数表回退，OCR 失败即计失败。
-# 用于评测真实 OCR 识别率（不借参数表直读"作弊"）。
-
-stages:
-  calibration:
-    scale_source: ocr

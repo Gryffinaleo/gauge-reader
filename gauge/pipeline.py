@@ -1,53 +1,51 @@
+"""Five-stage reading pipeline orchestration."""
 from __future__ import annotations
 
 from pathlib import Path
 
-import cv2
 import numpy as np
 
-from gauge import registry
-from gauge.algorithms import calibration, geometry, pointer
-from gauge.config import Config
-from gauge.models import ocr
-from gauge.structures import DialReading
+from gauge.config import Config, load_registry, pick_entry
+from gauge.core.imageio import imread_unicode
+from gauge.core.types import DialReading
+from gauge.stages import calibration, geometry, pointer, scale
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-
 
 class GaugeReadingPipeline:
     def __init__(self, cfg: Config | None = None, detector=None):
         self.cfg = cfg or Config.load()
-        self.registry = registry.load_registry(self._resolve(self.cfg.get("stages.registry.file")))
+        self.registry = load_registry(self._resolve(self.cfg.get("stages.registry.file")))
         self.detector = detector if detector is not None else self._build_detector()
 
     def _build_detector(self):
-        method = self.cfg.get("stages.detect.method", "yolo")
+        method = self.cfg.get("stages.detect.method")
         if method == "hough":
-            from gauge.algorithms.detect import HoughDetector
+            from gauge.stages.detect import HoughDetector
 
             return HoughDetector()
         if method == "yolo":
-            from gauge.models.yolo import DialDetector
+            from gauge.stages.detect import DialDetector
 
             return DialDetector(
                 det_weights=self._resolve(self.cfg.get("stages.detect.weights")),
                 obb_weights=self._resolve(self.cfg.get("stages.obb.weights")),
-                device=self.cfg.get("device", "cpu"),
-                conf=self.cfg.get("stages.detect.conf", 0.25),
-                imgsz=self.cfg.get("stages.detect.imgsz", 640),
+                device=self.cfg.get("device"),
+                conf=self.cfg.get("stages.detect.conf"),
+                imgsz=self.cfg.get("stages.detect.imgsz"),
                 obb_conf=self.cfg.get("stages.obb.conf"),
                 obb_imgsz=self.cfg.get("stages.obb.imgsz"),
             )
-        raise ValueError(f"Unkown S0 detection method: {method}, only yolo/hough available")
+        raise ValueError(f"Unknown S0 detection method: {method}, only yolo/hough available")
 
     def _resolve(self, path) -> Path:
         p = Path(path)
         return p if p.is_absolute() else _REPO_ROOT / p
 
     def read_image_path(self, image_path: str | Path) -> list[DialReading]:
-        img = cv2.imread(str(image_path))
+        img = imread_unicode(image_path)
         if img is None:
-            raise FileNotFoundError(f"Cannot read image: {image_path}")
+            raise FileNotFoundError(f"无法读取图片：{image_path}")
         return self.read_image(img)
 
     def read_image(self, image: np.ndarray) -> list[DialReading]:
@@ -67,36 +65,34 @@ class GaugeReadingPipeline:
         reading.geometry = geo
         if geo is None:
             reading.rejected = True
-            reading.reason = "Failed to locate dial geometry"
+            reading.reason = "表盘几何定位失败"
             return reading
 
         pose = pointer.run_pointer(crop, obb_boxes, geo, self.cfg)
         reading.pointer = pose
         if pose is None:
             reading.rejected = True
-            reading.reason = "Failed to detect pointer"
+            reading.reason = "指针定位失败"
             return reading
 
-        marks, source = ocr.run_scale_marks(crop, geo, self.cfg, self.registry)
+        marks, source = scale.run_scale_labels(crop, geo, self.cfg, self.registry)
         reading.scale_marks = marks
         if not marks:
             reading.rejected = True
-            reading.reason = "Failed to detect scale marks"
+            reading.reason = "未识别到刻度"
             return reading
 
         cal, value, reason = calibration.run_calibration(pose, marks, self.cfg)
         reading.calibration = cal
         if value is None:
             reading.rejected = True
-            reading.reason = reason or "Failed to calibrate"
+            reading.reason = reason
             return reading
 
         reading.value = value
-        reading.unit = self._unit(source)
+        reading.unit = self._unit()
         return reading
 
-    def _unit(self, source: str) -> str | None:
-        if source == "registry":
-            entry = registry.pick_entry(self.registry, self.cfg)
-            return entry.get("unit") if entry else None
-        return None
+    def _unit(self) -> str | None:
+        entry = pick_entry(self.registry, self.cfg)
+        return entry.get("unit") if entry else None

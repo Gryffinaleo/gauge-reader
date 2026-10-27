@@ -9,31 +9,39 @@ venv/
 build/
 dist/
 
-# env/api
+# caches
+.pytest_cache/
+.pytest_tmp/
+.pycache_probe/
+.tmp_probe/
+.screenshot_check/
+.test_tmp/
+
+# env
 .env
 .env.*
 !.env.example
 
-# dataset
+# data
 /data/
-/data/dataset_yolo/
+/dataset/syncg_v2/
+/dataset/synth/images/
+/dataset/synth/annotations/
+/dataset/synth/manifest.jsonl
+/dataset/synth/progress.json
 
-# pipeline outputs
+# outputs and weights
 /outputs/
-
-# weights
 /weights/
 *.pt
 *.pth
 
-# ZCode
+# tools and docs
 /.zcode/
-
-# references
 /references/
 /docs/
 
-# system files
+# system
 .idea/
 .vscode/
 .DS_Store
