@@ -1,0 +1,309 @@
+"""Generation loop: scene sampling, rendering, manifest and progress reporting."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import random
+import time
+import traceback
+from pathlib import Path
+
+import bpy
+
+from gauge.synth import annotate as annotate_mod
+from gauge.synth.camera import log, sample_view_angle, solve_camera
+from gauge.synth.config import assign_split, resolve
+from gauge.synth.dial import build_dial, build_font_pool
+from gauge.synth.instances import (
+    build_pointer_cache,
+    randomize_glass,
+    spawn_instance,
+)
+from gauge.synth.scene import add_wall, hide_sources, purge_generated, scene_setup, setup_world
+from gauge.synth.spec import format_value, load_catalog, sample_spec
+
+LAYOUTS = {
+    1: [(0.0, 0.0)],
+    2: [(-1.55, 0.0), (1.55, 0.0)],
+    # keep multi-gauge rows horizontally: a 16:9 frame has little vertical room
+    3: [(-2.40, 0.0), (0.0, 0.0), (2.40, 0.0)],
+    4: [(-2.55, 0.95), (2.55, 0.95), (-2.55, -0.95), (2.55, -0.95)],
+}
+MAX_ATTEMPTS = 14
+
+
+def format_seconds(value: float) -> str:
+    value = max(0.0, float(value))
+    hours = int(value // 3600)
+    minutes = int(value % 3600 // 60)
+    seconds = int(value % 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def report_progress(out_dir: Path, done: int, total: int, started: float, seed: int,
+                    status: str = "rendering", failures: int = 0,
+                    extra: Path | None = None) -> None:
+    """Print a one-line progress bar and persist it for the shell watcher."""
+    elapsed = max(1e-6, time.time() - started)
+    rate = elapsed / done if done else 0.0
+    eta = rate * max(0, total - done)
+    percent = 100.0 * done / total if total else 0.0
+    width = 28
+    filled = int(width * percent / 100.0)
+    bar = "#" * filled + "-" * (width - filled)
+    line = (
+        f"[{bar}] {done}/{total} {percent:5.1f}% "
+        f"elapsed {format_seconds(elapsed)} eta {format_seconds(eta)} {status}"
+    )
+    print("\r" + line if sys_atty() else line, end="" if sys_atty() else "\n", flush=True)
+    payload = {
+        "done": done,
+        "total": total,
+        "percent": round(percent, 2),
+        "elapsed_s": round(elapsed, 1),
+        "eta_s": round(eta, 1),
+        "rate_s_per_image": round(rate, 2),
+        "last_seed": seed,
+        "failures": failures,
+        "status": status,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    try:
+        text = json.dumps(payload, ensure_ascii=False, indent=1)
+        (out_dir / "progress.json").write_text(text, encoding="utf-8")
+        if extra is not None:
+            Path(extra).parent.mkdir(parents=True, exist_ok=True)
+            Path(extra).write_text(text, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def sys_atty() -> bool:
+    import sys
+
+    return bool(sys.stdout.isatty())
+
+
+def sample_gauges(cfg: dict, rng) -> int:
+    forced = cfg.get("force_n_gauges")
+    if forced:
+        return int(forced)
+    dist = cfg["n_gauges"]
+    choices = [1, 2, 3]
+    weights = [dist["1"], dist["2"], dist["3"]]
+    return rng.choices(choices, weights=weights, k=1)[0]
+
+
+def ratio_range_for(n_gauges: int, cfg: dict) -> list[float]:
+    """More gauges must be smaller, otherwise the no-occlusion spacing cannot be met."""
+    lo, hi = cfg.get("dial_ratio", [0.35, 0.55])
+    cap = {1: hi, 2: min(hi, 0.50), 3: min(hi, 0.38), 4: min(hi, 0.32)}.get(n_gauges, hi)
+    return [min(lo, cap), cap]
+
+
+def sample_spec_for_variant(cfg: dict, catalog: list, rng):
+    """``decimal`` keeps only dials whose printed labels actually contain a decimal point."""
+    spec = sample_spec(catalog, rng)
+    if cfg.get("variant") != "decimal":
+        return spec
+    for _ in range(30):
+        texts = _label_texts(spec)
+        if any("." in text for text in texts):
+            return spec
+        spec = sample_spec(catalog, rng)
+    return spec
+
+
+def _label_texts(spec) -> list[str]:
+    return [format_value(spec.value_at_division(i), spec.decimals) for i in spec.label_indices]
+
+
+def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed: int,
+              out_dir: Path) -> dict:
+    rng = random.Random(seed)
+    purge_generated()
+    hide_sources(True)
+    setup_world(asset_root, rng)
+    cam = bpy.data.objects["Camera"]
+    # fix the bucket once per image (so the 50/35/15 mix is not biased by retries), but
+    # resample the angle inside the bucket on every attempt so oblique framings can still fit
+    bucket, _ = sample_view_angle(cfg, rng)
+
+    for _attempt in range(MAX_ATTEMPTS):
+        n_gauges = sample_gauges(cfg, rng)
+        ratio_range = ratio_range_for(n_gauges, cfg)
+        positions = LAYOUTS[n_gauges]
+        extent = (
+            max(abs(x) for x, _ in positions),
+            max(abs(y) for _, y in positions),
+        )
+        instances = []
+        for idx, xy in enumerate(positions):
+            spec = sample_spec_for_variant(cfg, catalog, rng)
+            inst = spawn_instance(
+                idx, xy, rng.uniform(*cfg.get("instance_roll_deg", [-8.0, 8.0])),
+                asset_root, rng, font_pool,
+            )
+            inst.spec = spec
+            inst.read_frac = rng.uniform(0.03, 0.97)
+            randomize_glass(inst, rng)
+            rotate_deg = inst.read_frac * spec.span_deg
+            pointer_rot = 180.0 - rotate_deg - (180.0 - spec.span_deg) / 2.0
+            inst.pointer.rotation_euler = (0.0, 0.0, math.radians(pointer_rot))
+            build_dial(inst, font_pool, rng, cfg)
+            instances.append(inst)
+
+        if rng.random() < float(cfg.get("wall_prob", 0.5)):
+            add_wall(rng)
+
+        if bucket == "frontal":
+            view_angle = 0.0
+        else:
+            view_angle = rng.uniform(*cfg["view_angle"][f"{bucket}_range"])
+
+        info = solve_camera(cfg, instances, cam, rng, ratio_range, extent,
+                            view_angle=view_angle, bucket=bucket)
+        if info is None:
+            purge_generated()
+            continue
+
+        bpy.context.view_layer.update()
+        # view angles must stay small: check them *after* the camera is placed
+        angles = [_instance_view_angle(inst) for inst in instances]
+        if max(angles) > float(cfg.get("max_instance_view_angle", 22.0)):
+            purge_generated()
+            continue
+        camera_info = {
+            "view_angle": info["view_angle"],
+            "bucket": info["bucket"],
+            "azimuth": info["azimuth"],
+            "roll": info["roll"],
+            "distance": info["distance"],
+        }
+        gauges = []
+        for inst, metric in zip(instances, info["metrics"]):
+            gauges.append(annotate_mod.annotate_instance(inst, metric, cfg, camera_info))
+
+        variant = str(cfg.get("variant", "main"))
+        name = f"{variant}_{seed:06d}"
+        image_path = out_dir / "images" / f"{name}.jpg"
+        bpy.context.scene.render.filepath = str(image_path)
+        bpy.ops.render.render(write_still=True)
+
+        record = {
+            "scene_id": name,
+            "file_name": f"{name}.jpg",
+            "width": int(cfg["width"]),
+            "height": int(cfg["height"]),
+            "split": assign_split(seed, cfg),
+            "source": "synth",
+            "variant": variant,
+            "seed": seed,
+            "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
+            "camera": {
+                "location": [round(float(v), 4) for v in cam.location],
+                "view_angle_deg": round(info["view_angle"], 3),
+                "azimuth_deg": round(info["azimuth"], 3),
+                "roll_deg": round(info["roll"], 3),
+                "fov_deg": round(math.degrees(float(cam.data.angle)), 3),
+                "distance": round(info["distance"], 4),
+            },
+            "gauges": gauges,
+        }
+        (out_dir / "annotations" / f"{name}.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+        purge_generated()
+        return {
+            "seed": seed,
+            "scene_id": name,
+            "split": record["split"],
+            "n_gauges": len(gauges),
+            "bucket": info["bucket"],
+            "view_angle": round(info["view_angle"], 2),
+            "gauges": gauges,
+        }
+
+    raise RuntimeError(f"failed to satisfy constraints for seed {seed}")
+
+
+def _instance_view_angle(inst) -> float:
+    from gauge.synth.instances import instance_view_angle
+
+    return instance_view_angle(inst)
+
+
+def generate(cfg: dict) -> Path:
+    """Render ``cfg['count']`` scenes into ``cfg['output']`` and return the manifest path."""
+    out_dir = resolve(cfg["output"])
+    (out_dir / "images").mkdir(parents=True, exist_ok=True)
+    (out_dir / "annotations").mkdir(parents=True, exist_ok=True)
+    asset_root = resolve(cfg["asset_root"])
+    catalog = load_catalog(resolve(cfg["catalog"]))
+    log(f"catalog entries={len(catalog)} asset_root={asset_root} variant={cfg.get('variant')}")
+
+    scene_setup(cfg)
+    build_pointer_cache()
+    font_pool = build_font_pool(asset_root, random.Random(0), int(cfg.get("font_pool", 8)))
+    start = int(cfg["start_seed"])
+    count = int(cfg["count"])
+
+    stats = {
+        "count": 0,
+        "by_bucket": {},
+        "by_n_gauges": {},
+        "by_span": {},
+        "by_divisions": {},
+        "by_split": {},
+        "failures": [],
+    }
+    manifest_path = out_dir / "manifest.jsonl"
+    started = time.time()
+    progress_path = Path(cfg["progress_path"]) if cfg.get("progress_path") else None
+    report_progress(out_dir, 0, count, started, start, status="starting", extra=progress_path)
+    with manifest_path.open("w", encoding="utf-8") as manifest:
+        for seed in range(start, start + count):
+            try:
+                row = run_image(cfg, catalog, asset_root, font_pool, seed, out_dir)
+            except Exception as exc:  # keep going; record the failure
+                log("seed", seed, "FAILED", repr(exc))
+                stats["failures"].append({"seed": seed, "error": repr(exc)})
+                traceback.print_exc()
+                report_progress(out_dir, stats["count"], count, started, seed,
+                                status="rendering (last seed failed)",
+                                failures=len(stats["failures"]), extra=progress_path)
+                continue
+            stats["count"] += 1
+            stats["by_bucket"][row["bucket"]] = stats["by_bucket"].get(row["bucket"], 0) + 1
+            key = str(row["n_gauges"])
+            stats["by_n_gauges"][key] = stats["by_n_gauges"].get(key, 0) + 1
+            stats["by_split"][row["split"]] = stats["by_split"].get(row["split"], 0) + 1
+            for gauge in row["gauges"]:
+                span_key = str(int(round(gauge["arcs"][0]["span_deg"])))
+                stats["by_span"][span_key] = stats["by_span"].get(span_key, 0) + 1
+                div_key = str(gauge["divisions"])
+                stats["by_divisions"][div_key] = stats["by_divisions"].get(div_key, 0) + 1
+            manifest.write(
+                json.dumps(
+                    {
+                        "scene_id": row["scene_id"],
+                        "file": f"images/{row['scene_id']}.jpg",
+                        "annotation": f"annotations/{row['scene_id']}.json",
+                        "split": row["split"],
+                        "seed": row["seed"],
+                        "n_gauges": row["n_gauges"],
+                        "view_bucket": row["bucket"],
+                        "view_angle_deg": row["view_angle"],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            report_progress(out_dir, stats["count"], count, started, seed,
+                            status="done" if stats["count"] == count else "rendering",
+                            failures=len(stats["failures"]), extra=progress_path)
+
+    (out_dir / "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1), encoding="utf-8")
+    log(f"done generated={stats['count']} failures={len(stats['failures'])} -> {out_dir}")
+    return manifest_path

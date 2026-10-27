@@ -36,9 +36,9 @@ gauge-reader/
 │   │   ├── pointer.py         #     S2：OBB 长轴 / 极坐标投影
 │   │   ├── scale.py           #     S3：环带展开 + 文本区检测 + CRNN
 │   │   └── calibration.py     #     S4：拟合、等差校验与拒识
-│   └── synth/                 #   合成数据生成子系统（预留接口，未实现；bpy 只允许在这里）
+│   └── synth/                 #   合成数据生成子系统（bpy 只允许在这里；见下方"构建合成数据集"）
 ├── configs/                   # pipeline.yaml / pipeline_classical.yaml / pipeline_crnn_only.yaml
-│   ├── synth/                 #   生成配置（预留）
+│   ├── synth/                 #   生成配置（synth.json）
 │   └── gauge_registry.yaml    #   表型参数表
 ├── tools/                     # 全部 CLI，统一入口 python -m tools
 │   ├── __main__.py            #   子命令注册（infer/evaluate/train/export/prepare/download/render/check-env）
@@ -46,10 +46,10 @@ gauge-reader/
 │   ├── training.py            #   YOLO 训练与导出
 │   ├── dataset.py             #   数据下载/标注转换/合成渲染
 │   ├── check.py               #   环境自检
-│   ├── synth/                 #   合成数据校验/迁移（占位）
-├── scripts/                   # 运维 shell（合成数据生成，占位）
-├── dataset/                   # 合成数据输出（dataset/synth）
-├── tests/                     # pytest（无需权重与网络）
+│   ├── synth/                 #   validate.py（校验封装；入口仍是 scripts/build_dataset.sh）
+├── scripts/                   # 运维 shell
+│   └── build_dataset.sh       #   合成数据集构建的唯一入口（Docker / WSLc）
+├── dataset/                   # 合成数据输出（dataset/synth，图像 gitignore）
 ├── data/                      # 实拍数据集（gitignore）
 ├── weights/                   # 模型权重（gitignore）
 └── outputs/                   # 运行输出（gitignore）
@@ -82,7 +82,87 @@ python -m tools download --out data
 python -m tools prepare                 # LabelMe → YOLO，产物在 data/dataset_yolo/
 ```
 
-合成数据统一由 `gauge/synth/` 管理（接口已预留，生成器尚未移植）。
+合成数据由内置的 `gauge/synth/` 生成（已从 SyncG 移植），构建流程见下一节。
+
+## 构建合成数据集（Docker / WSLc）
+
+**唯一入口**：`scripts/build_dataset.sh`。它负责：检查环境 → 拉取 Blender 镜像（缺失时）→
+在容器内渲染 → 实时进度条 → 调用校验器；**不要**直接调用 Blender 或 `python -m gauge.synth`。
+
+### 1. 前置条件
+
+- 已安装 **Docker Desktop**，或本机的 **WSLc**（`wslc` 命令；本仓库开发机即此环境）；
+- 约 **4 GB** 磁盘给镜像，另留空间给输出图像（1280×720 JPEG 约 150–250 KB/张）；
+- 仓库根目录下有 `references/SyncG/`（`.blend`、字体、HDRI 与贴图资产，已随仓库提供）。
+
+### 2. 拉取 Blender 镜像
+
+Docker Hub 在本机不可达，默认使用 daocloud 镜像（脚本内置同一地址）：
+
+```bash
+# WSLc
+wslc pull docker.m.daocloud.io/linuxserver/blender:4.1.1
+
+# Docker
+docker pull docker.m.daocloud.io/linuxserver/blender:4.1.1
+```
+
+> 不需要在本地"构建"镜像：生成器运行在 Blender 自带的 Python 里，镜像只提供 Blender 4.1.1
+> 与 numpy，没有额外依赖。若需固定版本，可自己包一层：
+>
+> ```dockerfile
+> FROM docker.m.daocloud.io/linuxserver/blender:4.1.1
+> ```
+>
+> 然后用 `--image <你的镜像>` 传给构建脚本。
+
+### 3. 构建数据集
+
+```bash
+# 正式生成 200 张 1280x720（4 vCPU 约 12 s/张 ≈ 40 分钟，带进度条）
+bash scripts/build_dataset.sh --count 200
+
+# 指定输出目录 / 起始 seed / 小数点专项集
+bash scripts/build_dataset.sh --count 500 --out dataset/synth --start 200
+bash scripts/build_dataset.sh --count 200 --variant decimal --out outputs/synth_decimal
+```
+
+常用参数：`--count`、`--start`、`--out`、`--variant main|decimal`、`--config`、
+`--engine auto|wslc|docker`、`--image`、`--no-validate`。完整列表见 `--help`。
+
+输出（`--out`，默认 `dataset/synth`）：
+
+```text
+dataset/synth/
+├── images/                # JPEG（gitignore）
+├── annotations/           # 每图一个 JSON，schema 见 dataset/synth/SCHEMA.md
+├── manifest.jsonl         # 每场景一行（scene_id / split / seed / n_gauges / view_bucket）
+├── progress.json          # 进度快照（done/total/percent/elapsed_s/eta_s/status）
+├── stats.json             # 分布统计与失败列表
+├── validation_report.json # 校验报告（由脚本最后一步写入）
+└── render.log             # Blender 原始日志
+```
+
+校验也可以单独重跑（纯标准库，不需要 Blender）：
+
+```bash
+python gauge/synth/validate.py --dataset dataset/synth
+```
+
+退出码为 0 才算通过；标注包含量程/分度/刻度文本（含小数点）、指针角与读数、7 个关键点、
+表盘单应与椭圆、`arcs[].ticks[].obb8` 与 `label.role`，训练标签全部由该 JSON 派生。
+
+### 4. 容器与挂载注意事项
+
+- **入口必须覆盖**：镜像默认入口是 s6 的 `/init`，脚本已显式加 `--entrypoint /usr/bin/blender`；
+- **挂载用 Windows 路径**：WSLc 下必须写 `-v 'E:\tasks\gauge-reader:/work'`，写成 `/mnt/e/...` 容器内看不到；
+  脚本用 `pwd -W` 自动处理，也可用环境变量 `REPO_WIN` 覆盖；
+- **Git-Bash/MSYS**：脚本已设置 `MSYS2_ARG_CONV_EXCL='*'`，避免 `-v`/`--entrypoint` 参数被改写；
+- **中断**：`Ctrl-C` 会删除本次容器（`--name synth-render-<pid>`），不会留下孤儿渲染进程；
+- **速度**：默认 1280×720 / 16 spp / 2 bounces / 4 线程，实测 4 vCPU 约 12 s/张；
+  CPU 更弱时先降 `samples` 或宽高（见 `configs/synth/synth.json`）；
+- **已有镜像但版本漂移**：用 `--image` 指定，或先 `wslc rmi <镜像>` 再重跑脚本。
+
 
 ## 训练（可选）
 
@@ -126,20 +206,12 @@ python -m tools evaluate --gt-jsonl outputs/synthetic/gt.jsonl --results outputs
 
 实拍金标集评测把 `--gt-jsonl` 换成 `--gold-csv <file,value,range_min,range_max>`。
 
-## 测试
-
-```bash
-pytest -q
-```
-
-覆盖：圆拟合抗噪、8 象限指针角度、标定（等差/非线性/拒识/参数表）、渲染图端到端冒烟、
-全经典流水线、GUI 与库的一致性。
-
 ## 当前状态与后续计划
 
 - ✅ 读数闭环：合成表盘端到端读数与评测
 - ✅ 全经典 baseline：`configs/pipeline_classical.yaml` 零深度学习依赖端到端
 - ✅ S3 已切换到自训 CRNN 接口（权重与训练在外部机器完成）
+- ✅ 合成数据生成器已移植：`gauge/synth` + 唯一入口 `scripts/build_dataset.sh`（Blender 4.1 容器）
 - ⬜ 实拍金标测试集与跨数据集评测
 - ⬜ S0 pose / S1 椭圆单应 / S4 量程先验与小数点歧义（见 `docs/仪表读数大修调研报告.md`）
 - ⬜ 端侧导出与延迟-精度实测

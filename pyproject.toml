@@ -23,14 +23,10 @@ export = ["onnx==1.22.0", "onnxruntime==1.23.2", "onnxslim==0.1.94", "openvino==
 data = ["modelscope==1.38.1"]
 train = ["psutil"]
 synth = []
-dev = ["pytest>=8.0", "ruff==0.6.9", "pre-commit>=3.0", "matplotlib>=3.8"]
+dev = ["ruff==0.6.9", "pre-commit>=3.0", "matplotlib>=3.8"]
 
 [tool.setuptools.packages.find]
 include = ["gauge*"]
-
-[tool.pytest.ini_options]
-pythonpath = ["."]
-testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120
