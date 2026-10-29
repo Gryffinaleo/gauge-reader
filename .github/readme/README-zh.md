@@ -63,7 +63,7 @@ python -m tools download --out data
 python -m tools prepare
 ```
 
-- 合成数据集由 `gauge/synth/` 生成，可通过 `build_dataset.sh`构建，支持Docker及WSL container。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点、OBB等标签信息：
+- 合成数据集由 `gauge/synth/` 生成，可通过 `build_dataset.sh`构建，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点、OBB等标签信息：
 
 ```bash
 # pull blender container from docker
