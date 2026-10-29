@@ -10,6 +10,11 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
+    add_infer_parser(sub)
+    add_evaluate_parser(sub)
+
+
+def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("infer", help="对单图或目录批量读数")
     p.add_argument("--input", required=True, help="File or directory of images to process")
     p.add_argument("--config", default=None, help="Pipeline configuration (default: configs/pipeline.yaml)")
@@ -21,6 +26,8 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
                    help="Maximum number of images to process in directory mode")
     p.set_defaults(func=cmd_infer)
 
+
+def add_evaluate_parser(sub: argparse._SubParsersAction) -> None:
     q = sub.add_parser("evaluate", help="用真值评测算术误差")
     q.add_argument("--results", required=True, help="results.json file path")
     q.add_argument("--gt-jsonl", default=None, help="Synthetic GT jsonl produced by `render`")

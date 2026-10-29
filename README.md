@@ -41,14 +41,14 @@ gauge-reader/
 │   ├── synth/                 #   生成配置（synth.json）
 │   └── gauge_registry.yaml    #   表型参数表
 ├── tools/                     # 全部 CLI，统一入口 python -m tools
-│   ├── __main__.py            #   子命令注册（infer/evaluate/train/export/prepare/download/render/check-env）
-│   ├── inference.py           #   推理与评测
-│   ├── training.py            #   YOLO 训练与导出
+│   ├── __main__.py            #   子命令注册（infer/evaluate/train/val/export/prepare/download/render/check-env）
+│   ├── inference.py           #   读数推理与评测
+│   ├── training.py            #   YOLO 训练、验证与导出（detect / OBB / pose）
 │   ├── dataset.py             #   数据下载/标注转换/合成渲染
 │   ├── check.py               #   环境自检
-│   ├── synth/                 #   validate.py（校验封装；入口仍是 scripts/build_dataset.sh）
-├── scripts/                   # 运维 shell
-│   └── build_dataset.sh       #   合成数据集构建的唯一入口（Docker / WSLc）
+│   ├── synth/                 #   validate.py（校验封装；构建入口是仓库根的 build_dataset.sh）
+├── main.py                    # 仓库根入口：train / val / infer
+├── build_dataset.sh           # 合成数据集构建的唯一入口（Docker / WSLc）
 ├── dataset/                   # 合成数据输出（dataset/synth，图像 gitignore）
 ├── data/                      # 实拍数据集（gitignore）
 ├── weights/                   # 模型权重（gitignore）
@@ -86,7 +86,7 @@ python -m tools prepare                 # LabelMe → YOLO，产物在 data/data
 
 ## 构建合成数据集（Docker / WSLc）
 
-**唯一入口**：`scripts/build_dataset.sh`。它负责：检查环境 → 拉取 Blender 镜像（缺失时）→
+**唯一入口**：`build_dataset.sh`。它负责：检查环境 → 拉取 Blender 镜像（缺失时）→
 在容器内渲染 → 实时进度条 → 调用校验器；**不要**直接调用 Blender 或 `python -m gauge.synth`。
 
 ### 1. 前置条件
@@ -120,11 +120,11 @@ docker pull docker.m.daocloud.io/linuxserver/blender:4.1.1
 
 ```bash
 # 正式生成 200 张 1280x720（4 vCPU 约 12 s/张 ≈ 40 分钟，带进度条）
-bash scripts/build_dataset.sh --count 200
+bash build_dataset.sh --count 200
 
 # 指定输出目录 / 起始 seed / 小数点专项集
-bash scripts/build_dataset.sh --count 500 --out dataset/synth --start 200
-bash scripts/build_dataset.sh --count 200 --variant decimal --out outputs/synth_decimal
+bash build_dataset.sh --count 500 --out dataset/synth --start 200
+bash build_dataset.sh --count 200 --variant decimal --out outputs/synth_decimal
 ```
 
 常用参数：`--count`、`--start`、`--out`、`--variant main|decimal`、`--config`、
@@ -161,18 +161,43 @@ python gauge/synth/validate.py --dataset dataset/synth
 - **中断**：`Ctrl-C` 会删除本次容器（`--name synth-render-<pid>`），不会留下孤儿渲染进程；
 - **速度**：默认 1280×720 / 16 spp / 2 bounces / 4 线程，实测 4 vCPU 约 12 s/张；
   CPU 更弱时先降 `samples` 或宽高（见 `configs/synth/synth.json`）；
-- **已有镜像但版本漂移**：用 `--image` 指定，或先 `wslc rmi <镜像>` 再重跑脚本。
+- **已有镜像但版本漂移**：用 `--image` 指定，或先 `wslc rmi <镜像>` 再重跑脚本；
+- **提示 `neither 'wslc' nor 'docker' found`**：脚本会先查 `PATH`，再查常见安装目录
+  （`C:\Program Files\WSL`、Docker Desktop 的 `resources\bin`）；若仍找不到，直接指定绝对路径：
+  `bash build_dataset.sh --count 200 --engine '/c/Program Files/WSL/wslc'`，或把安装目录加进 `PATH`。
 
 
-## 训练（可选）
+## 训练与验证
 
-已训 YOLO 权重在 `weights/`（detect mAP50≈0.995、OBB mAP50≈0.994）：
+仓库根 `main.py` 是训练 / 验证 / 推理的统一入口；`python -m tools` 保留全部底层命令。
 
 ```bash
-python -m tools train --yaml data/dataset_yolo/detect.yaml --model weights/yolo26n.pt    --name detect_yolo26 --device 0
-python -m tools train --yaml data/dataset_yolo/obb.yaml    --model weights/yolo26n-obb.pt --name obb_yolo26    --device xpu
-python -m tools export --weights weights/detect_yolo26/best.pt --format openvino
+# 训练（任务由模型或 --task 决定）
+python main.py train --task detect --model weights/yolo26n.pt     --data data/dataset_yolo/detect.yaml --name detect
+python main.py train --task obb    --model weights/yolo26n-obb.pt --data data/dataset_yolo/obb.yaml    --name obb
+python main.py train --task pose   --model yolo26n-pose.pt --data dataset/yolo/pose.yaml --name pose
+
+# 验证（自动读取 checkpoint 的 task；--task 可做一致性校验）
+python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/yolo/pose.yaml
+
+# 读数推理（S0 → S4，产物与 tools infer 一致）
+python main.py infer --input data/full/clock --output outputs/run --viz --max-images 20
 ```
+
+`train` 的 pose 默认值：`fliplr=0`、`degrees=30`（关键点有方向语义）；可用
+`--fliplr` / `--degrees` / `--pose-weight` 覆盖。pose 数据集 yaml 必须包含关键点形状：
+
+```yaml
+path: dataset/yolo/pose
+train: images/train
+val: images/val
+kpt_shape: [7, 3]
+flip_idx: [0, 1, 2, 3, 4, 5, 6]
+names: {0: gauge}
+```
+
+已训 YOLO 权重在 `weights/`（detect mAP50≈0.995、OBB mAP50≈0.994）；导出仍用
+`python -m tools export --weights <best.pt> --format openvino`。
 
 CRNN 刻度识别模型的训练在独立机器上进行；把训练好的 `state_dict` 放到
 `weights/crnn_scale/best.pt` 即可被 S3 自动加载（网络结构见 `gauge/stages/scale.py::_crnn_net_class`）。
@@ -211,7 +236,7 @@ python -m tools evaluate --gt-jsonl outputs/synthetic/gt.jsonl --results outputs
 - ✅ 读数闭环：合成表盘端到端读数与评测
 - ✅ 全经典 baseline：`configs/pipeline_classical.yaml` 零深度学习依赖端到端
 - ✅ S3 已切换到自训 CRNN 接口（权重与训练在外部机器完成）
-- ✅ 合成数据生成器已移植：`gauge/synth` + 唯一入口 `scripts/build_dataset.sh`（Blender 4.1 容器）
+- ✅ 合成数据生成器已移植：`gauge/synth` + 唯一入口 `build_dataset.sh`（Blender 4.1 容器）
 - ⬜ 实拍金标测试集与跨数据集评测
 - ⬜ S0 pose / S1 椭圆单应 / S4 量程先验与小数点歧义（见 `docs/仪表读数大修调研报告.md`）
 - ⬜ 端侧导出与延迟-精度实测

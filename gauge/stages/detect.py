@@ -93,11 +93,15 @@ class DialDetector:
 
 class YoloTrainer:
 
-    def __init__(self, model_name: str = "weights/yolo26n.pt", device: str = "cpu"):
+    def __init__(self, model_name: str = "weights/yolo26n.pt", device: str = "cpu",
+                 task: str | None = None):
         from ultralytics import YOLO
 
-        self.model = YOLO(model_name)
+        self.model = YOLO(str(model_name))
         self.device = device
+        self.task = self.model.task
+        if task and task != self.task:
+            raise ValueError(f"model task '{self.task}' does not match requested task '{task}'")
 
     def train(self, data_yaml, epochs=50, batch_size=8, imgsz=640, amp=True, plots=True,
               project="outputs/train", name="exp", **kwargs):
@@ -117,11 +121,12 @@ class YoloTrainer:
             **kwargs,
         )
 
-    def validate(self, data_yaml, weights_path):
-        from ultralytics import YOLO
+    def validate(self, data_yaml, weights_path=None, **kwargs):
+        if weights_path:
+            from ultralytics import YOLO
 
-        self.model = YOLO(weights_path)
-        return self.model.val(data=data_yaml, device=self.device)
+            self.model = YOLO(str(weights_path))
+        return self.model.val(data=str(data_yaml), device=self.device, **kwargs)
 
     def predict(self, image_path, conf_threshold=0.25, names=None):
         results = self.model(image_path, conf=conf_threshold, device=self.device)
