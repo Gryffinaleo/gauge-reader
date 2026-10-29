@@ -18,7 +18,7 @@ TASK_MODELS = {
 def add_parsers(sub: argparse._SubParsersAction) -> None:
     add_train_parser(sub)
     add_val_parser(sub)
-    add_export_parser(sub)
+    add_export_weight_parser(sub)
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
@@ -77,8 +77,8 @@ def add_val_parser(sub: argparse._SubParsersAction) -> None:
     p.set_defaults(func=cmd_val)
 
 
-def add_export_parser(sub: argparse._SubParsersAction) -> None:
-    q = sub.add_parser("export", help="Export to ONNX/OpenVINO or other Ultralytics formats")
+def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
+    q = sub.add_parser("export-weight", help="Export to ONNX/OpenVINO or other Ultralytics formats")
     q.add_argument("--weights", required=True)
     q.add_argument("--format", default="openvino",
                    help="openvino, onnx, torchscript, engine, coreml, tflite, rknn, ...")
@@ -91,7 +91,7 @@ def add_export_parser(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--half", action="store_true", help="FP16 export")
     q.add_argument("--int8", action="store_true", help="INT8 export (needs calibration data)")
     q.add_argument("--dynamic", action="store_true", help="Dynamic input shapes")
-    q.set_defaults(func=cmd_export)
+    q.set_defaults(func=cmd_export_weight)
 
 
 def _validate_dataset(path: Path, task: str) -> None:
@@ -457,7 +457,7 @@ def _anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float,
     return yaml_path
 
 
-def cmd_export(args: argparse.Namespace) -> None:
+def cmd_export_weight(args: argparse.Namespace) -> None:
     from ultralytics import YOLO
 
     weights_path = Path(args.weights)

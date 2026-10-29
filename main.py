@@ -9,13 +9,13 @@ from tools import check, dataset, inference, training
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="gauge-reader: export / train / val / infer / verify",
+        description="gauge-reader: export-labels / train / val / export-weight / infer / verify",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     dataset.add_export_labels_parser(sub)
     training.add_train_parser(sub)
     training.add_val_parser(sub)
-    training.add_export_parser(sub)
+    training.add_export_weight_parser(sub)
     inference.add_infer_parser(sub)
     check.add_verify_parser(sub)
     return parser

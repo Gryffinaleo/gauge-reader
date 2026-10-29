@@ -136,7 +136,7 @@ python -m tools infer --config configs/pipeline_classical.yaml --input data/full
 ### 6. Weight export
 
 ```bash
-python main.py export --weights outputs/train/detect/weights/best.pt --format openvino
+python main.py export-weight --weights outputs/train/detect/weights/best.pt --format openvino
 ```
 
 ### 7. Desktop GUI
