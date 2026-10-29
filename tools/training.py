@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import time
 from pathlib import Path
 
 import yaml
@@ -458,23 +459,32 @@ def _anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float,
 
 
 def cmd_export_weight(args: argparse.Namespace) -> None:
+    from tqdm import tqdm
     from ultralytics import YOLO
 
     weights_path = Path(args.weights)
     if not weights_path.exists():
         raise FileNotFoundError(f"Weight file not found: {weights_path}")
+    start = time.perf_counter()
+    bar = tqdm(total=3, desc="export-weight", unit="stage")
+    bar.set_postfix_str("load")
     model = YOLO(str(weights_path))
-    print(f"Loading model: {weights_path} (task={model.task})")
+    bar.write(f"loaded {weights_path} (task={model.task})")
+    bar.update(1)
     name = _valid_name(args.name or _default_name(weights_path))
     classes_override = args.classes.split(",") if args.classes else None
-    print(f"\nExporting as {args.format.upper()} ...")
+    bar.set_postfix_str(args.format)
     export_path = Path(model.export(format=args.format, imgsz=args.imgsz,
                                     device=args.device, half=args.half,
                                     int8=args.int8, dynamic=args.dynamic,
                                     verbose=False))
-    print(f"Exported: {export_path}")
+    bar.update(1)
+    bar.set_postfix_str("post")
     if args.format == "onnx":
         _anylabeling_yaml(model, export_path, name, args.conf_threshold,
                           args.max_det, classes_override)
-    else:
+    bar.update(1)
+    bar.close()
+    if args.format != "onnx":
         print("[info] X-AnyLabeling config is only generated for ONNX")
+    print(f"Exported: {export_path} in {time.perf_counter() - start:.1f}s")

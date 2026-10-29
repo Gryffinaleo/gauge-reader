@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 
 import cv2
+from tqdm import tqdm
 
 LABEL_TO_CLS = {
     "clock": ("detect", 0),
@@ -298,7 +299,8 @@ def _export_yolo(scenes: list[dict], out: Path, task: str) -> dict:
         (task_dir / "labels" / split).mkdir(parents=True, exist_ok=True)
     builder = LINE_BUILDERS[task]
     counts = {"train": 0, "val": 0, "objects": 0}
-    for scene in scenes:
+    bar = tqdm(scenes, desc=task, unit="scene")
+    for scene in bar:
         split = scene["split"]
         lines = builder(scene["annotation"])
         image = task_dir / "images" / split / scene["image"].name
@@ -308,6 +310,7 @@ def _export_yolo(scenes: list[dict], out: Path, task: str) -> dict:
         label.write_text(("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
         counts[split] += 1
         counts["objects"] += len(lines)
+        bar.set_postfix(objects=counts["objects"])
     _write_data_yaml(out / f"{task}.yaml", task_dir, TASK_NAMES[task], pose=task == "pose")
     print(f"{task}: scenes={counts['train']}/{counts['val']} objects={counts['objects']}")
     return counts
@@ -328,7 +331,8 @@ def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict
         (out / "labels" / split).mkdir(parents=True, exist_ok=True)
     rows = {"train": [], "val": []}
     counts = {"train": 0, "val": 0}
-    for scene in scenes:
+    bar = tqdm(scenes, desc="crnn", unit="scene")
+    for scene in bar:
         annotation = scene["annotation"]
         split = scene["split"]
         image = imread_unicode(scene["image"])
@@ -353,6 +357,7 @@ def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict
                     imwrite_unicode(out / "images" / split / name, strip)
                     rows[split].append(f"images/{split}/{name}\t{content}")
                     counts[split] += 1
+        bar.set_postfix(strips=counts["train"] + counts["val"])
     for split, items in rows.items():
         (out / "labels" / f"{split}.txt").write_text("\n".join(items) + "\n", encoding="utf-8")
     (out / "charset.txt").write_text(CRNN_CHARSET + "\n", encoding="utf-8")
