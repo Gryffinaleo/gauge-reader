@@ -82,12 +82,12 @@ python gauge/synth/validate.py --dataset dataset/synth
 
 ### 3. Export training labels
 
-`--out` selects the formats to export; combine several with commas, or use `all` for all five:
+`--out` selects the formats to export:
 
 ```bash
-python main.py export-labels --out all
-python main.py export-labels --out detect,obb,pose,crnn
-python main.py export-labels --out crnn
+python main.py export-labels --out all                   # all format
+python main.py export-labels --out detect,obb,pose,crnn  # chosed format
+python main.py export-labels --out crnn                  # CRNN
 ```
 
 Labels are read from `dataset/synth` by default and written to `dataset/export/<format>`; YOLO formats also write `<format>.yaml` under `dataset/export`. Only the selected formats are rebuilt, the others are left untouched:

@@ -82,12 +82,12 @@ python gauge/synth/validate.py --dataset dataset/synth
 
 ### 3. 导出训练标签
 
-`--out` 用于选择要导出的格式，逗号分隔可多选，`all` 表示全部五种：
+`--out` 用于选择要导出的格式：
 
 ```bash
-python main.py export-labels --out all
-python main.py export-labels --out detect,obb,pose,crnn
-python main.py export-labels --out crnn
+python main.py export-labels --out all                   # 所有格式
+python main.py export-labels --out detect,obb,pose,crnn  # 选定格式
+python main.py export-labels --out crnn                  # 单独导出，如CRNN
 ```
 
 默认从 `dataset/synth` 读取，输出到 `dataset/export/<格式>`，YOLO 格式同时在 `dataset/export` 下生成 `<格式>.yaml`。每次只重建被选中的格式，未选中的格式不受影响：
