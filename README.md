@@ -82,19 +82,23 @@ python gauge/synth/validate.py --dataset dataset/synth
 
 ### 3. Export training labels
 
+`--out` selects the formats to export; combine several with commas, or use `all` for all five:
+
 ```bash
-python -m tools export-synth --source dataset/synth --out dataset/yolo --crnn-out dataset/crnn
+python main.py export-labels --out all
+python main.py export-labels --out detect,obb,pose,crnn
+python main.py export-labels --out crnn
 ```
 
-`export-synth` exports the labels for the required tasks; the mapping is:
+Labels are read from `dataset/synth` by default and written to `dataset/export/<format>`; YOLO formats also write `<format>.yaml` under `dataset/export`. Only the selected formats are rebuilt, the others are left untouched:
 
-| Task | Output | Description |
+| Format | Output | Description |
 |---|---|---|
-| `detect` | `dataset/yolo/detect` | dial boxes, class=`gauge` |
-| `pose` | `dataset/yolo/pose` | 7 keypoints + `kpt_shape: [7,3]` |
-| `obb` | `dataset/yolo/obb` | `scale` / `center` / `pointer` |
-| `text` | `dataset/yolo/text` | tick text boxes, class=`text` |
-| `crnn` | `dataset/crnn` | 32×128 grayscale strips + text labels |
+| `detect` | `dataset/export/detect` | dial boxes, class=`gauge` |
+| `pose` | `dataset/export/pose` | 7 keypoints + `kpt_shape: [7,3]` |
+| `obb` | `dataset/export/obb` | `scale` / `center` / `pointer` |
+| `text` | `dataset/export/text` | tick text boxes, class=`text` |
+| `crnn` | `dataset/export/crnn` | 32×128 grayscale strips + text labels |
 
 ### 4. Training and validation
 
@@ -102,21 +106,21 @@ The root `main.py` is the unified entry point and supports CPU / CUDA / Intel XP
 
 ```bash
 # detect
-python main.py train --task detect --model weights/yolo26n.pt --data dataset/yolo/detect.yaml --name detect --device xpu
+python main.py train --task detect --model weights/yolo26n.pt --data dataset/export/detect.yaml --name detect --device xpu
 
 # yolo-pose
-python main.py train --task pose --model yolo26n-pose.pt --data dataset/yolo/pose.yaml --name pose --device xpu
+python main.py train --task pose --model yolo26n-pose.pt --data dataset/export/pose.yaml --name pose --device xpu
 
 # yolo-obb
-python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/yolo/obb.yaml --name obb --device xpu
+python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/export/obb.yaml --name obb --device xpu
 
 # crnn
-python main.py train --task crnn --data dataset/crnn --device xpu --epochs 20 --batch 128
+python main.py train --task crnn --data dataset/export/crnn --device xpu --epochs 20 --batch 128
 
 # validate yolo
-python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/yolo/pose.yaml --device xpu
+python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/export/pose.yaml --device xpu
 # validate crnn
-python main.py val --task crnn --data dataset/crnn --weights weights/crnn_scale/best.pt --device xpu
+python main.py val --task crnn --data dataset/export/crnn --weights weights/crnn_scale/best.pt --device xpu
 ```
 
 ### 5. Inference
@@ -132,7 +136,7 @@ python -m tools infer --config configs/pipeline_classical.yaml --input data/full
 ### 6. Weight export
 
 ```bash
-python -m tools export --weights outputs/train/detect/weights/best.pt --format openvino
+python main.py export --weights outputs/train/detect/weights/best.pt --format openvino
 ```
 
 ### 7. Desktop GUI

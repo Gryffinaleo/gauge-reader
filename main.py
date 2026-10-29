@@ -1,19 +1,21 @@
-"""Single entry point for training, validation, inference and checksum checks."""
+"""Single entry point for dataset export, training, validation, inference and checksum checks."""
 from __future__ import annotations
 
 import argparse
 
-from tools import check, inference, training
+from tools import check, dataset, inference, training
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="gauge-reader: train / val / infer / verify",
+        description="gauge-reader: export / train / val / infer / verify",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    dataset.add_export_labels_parser(sub)
     training.add_train_parser(sub)
     training.add_val_parser(sub)
+    training.add_export_parser(sub)
     inference.add_infer_parser(sub)
     check.add_verify_parser(sub)
     return parser

@@ -36,6 +36,8 @@ TASK_NAMES = {
     "obb": OBB_NAMES,
     "text": ["text"],
 }
+EXPORT_FORMATS = YOLO_TASKS + ("crnn",)
+EXPORT_ROOT = Path("dataset/export")
 CRNN_CHARSET = "0123456789.-"
 NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
@@ -54,15 +56,18 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--seed", type=int, default=42)
     q.set_defaults(func=cmd_prepare)
 
-    s = sub.add_parser("export-synth", help="导出合成数据集为 YOLO / CRNN 训练标签")
+    add_export_labels_parser(sub)
+
+
+def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
+    s = sub.add_parser("export-labels", help="导出合成数据集为 YOLO / CRNN 训练标签")
     s.add_argument("--source", default="dataset/synth", help="生成数据集目录")
-    s.add_argument("--out", default="dataset/export", help="输出根目录（各任务与 crnn 子目录）")
-    s.add_argument("--tasks", default="detect,pose,obb,text,crnn",
+    s.add_argument("--out", default="all",
                    help="逗号分隔：detect,pose,obb,text,crnn 或 all")
     s.add_argument("--limit", type=int, default=None, help="只导出前 N 个场景（调试用）")
     s.add_argument("--crnn-height", type=int, default=32)
     s.add_argument("--crnn-width", type=int, default=128)
-    s.set_defaults(func=cmd_export_synth)
+    s.set_defaults(func=cmd_export_labels)
 
 
 def cmd_download(args: argparse.Namespace) -> None:
@@ -360,21 +365,27 @@ def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict
     return counts
 
 
-def cmd_export_synth(args: argparse.Namespace) -> None:
-    source = Path(args.source)
-    out = Path(args.out)
-    crnn_out = out / "crnn"
-    tasks = [task.strip() for task in args.tasks.split(",") if task.strip()]
-    if "all" in tasks:
-        tasks = list(YOLO_TASKS) + ["crnn"]
-    unknown = set(tasks) - set(YOLO_TASKS) - {"crnn"}
+def _selected_formats(spec: str) -> list[str]:
+    requested = {item.strip().lower() for item in spec.split(",") if item.strip()}
+    if "all" in requested:
+        return list(EXPORT_FORMATS)
+    unknown = requested - set(EXPORT_FORMATS)
     if unknown:
-        raise SystemExit(f"unknown tasks: {sorted(unknown)}")
-    scenes = _load_scenes(source, args.limit)
-    print(f"scenes={len(scenes)} source={source}")
-    for task in tasks:
-        if task == "crnn":
-            _export_crnn(scenes, crnn_out, args.crnn_height, args.crnn_width)
+        raise SystemExit(f"unknown formats: {sorted(unknown)}; "
+                         f"choose from {', '.join(EXPORT_FORMATS)} or all")
+    return [fmt for fmt in EXPORT_FORMATS if fmt in requested]
+
+
+def cmd_export_labels(args: argparse.Namespace) -> None:
+    formats = _selected_formats(args.out)
+    scenes = _load_scenes(Path(args.source), args.limit)
+    print(f"scenes={len(scenes)} source={args.source}")
+    for fmt in formats:
+        target = EXPORT_ROOT / fmt
+        if target.exists():
+            shutil.rmtree(target)
+        if fmt == "crnn":
+            _export_crnn(scenes, target, args.crnn_height, args.crnn_width)
         else:
-            _export_yolo(scenes, out, task)
-    print(f"datasets -> {out.resolve()}")
+            _export_yolo(scenes, EXPORT_ROOT, fmt)
+    print(f"datasets -> {EXPORT_ROOT.resolve()}")

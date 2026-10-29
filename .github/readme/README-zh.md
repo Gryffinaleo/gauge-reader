@@ -47,7 +47,7 @@ pip install -r requirements.txt
 
 ### 1. 校验模型权重
 
-训练前需要校验权重文件的 SHA256。只给路径时打印哈希，复制它作为第二个参数再执行一次即可校验：
+训练前需要校验权重文件的 SHA256。
 
 ```bash
 python main.py verify weights/yolo26n.pt
@@ -82,18 +82,23 @@ python gauge/synth/validate.py --dataset dataset/synth
 
 ### 3. 导出训练标签
 
-```bash
-python -m tools export-synth --source dataset/synth --out dataset/yolo --crnn-out dataset/crnn
-```
-通过export-synth可以导出需要的标签，标签与训练任务的对应表格如下所示：
+`--out` 用于选择要导出的格式，逗号分隔可多选，`all` 表示全部五种：
 
-| 任务 | 输出 | 说明 |
+```bash
+python main.py export-labels --out all
+python main.py export-labels --out detect,obb,pose,crnn
+python main.py export-labels --out crnn
+```
+
+默认从 `dataset/synth` 读取，输出到 `dataset/export/<格式>`，YOLO 格式同时在 `dataset/export` 下生成 `<格式>.yaml`。每次只重建被选中的格式，未选中的格式不受影响：
+
+| 格式 | 输出 | 说明 |
 |---|---|---|
-| `detect` | `dataset/yolo/detect` | 表盘框，class=`gauge` |
-| `pose` | `dataset/yolo/pose` | 7 关键点 + `kpt_shape: [7,3]` |
-| `obb` | `dataset/yolo/obb` | `scale` / `center` / `pointer` |
-| `text` | `dataset/yolo/text` | 刻度文本框，class=`text` |
-| `crnn` | `dataset/crnn` | 32×128 灰度条带 + 文本标签 |
+| `detect` | `dataset/export/detect` | 表盘框，class=`gauge` |
+| `pose` | `dataset/export/pose` | 7 关键点 + `kpt_shape: [7,3]` |
+| `obb` | `dataset/export/obb` | `scale` / `center` / `pointer` |
+| `text` | `dataset/export/text` | 刻度文本框，class=`text` |
+| `crnn` | `dataset/export/crnn` | 32×128 灰度条带 + 文本标签 |
 
 ### 4. 训练与验证
 
@@ -101,21 +106,21 @@ python -m tools export-synth --source dataset/synth --out dataset/yolo --crnn-ou
 
 ```bash
 # detect
-python main.py train --task detect --model weights/yolo26n.pt --data dataset/yolo/detect.yaml --name detect --device xpu
+python main.py train --task detect --model weights/yolo26n.pt --data dataset/export/detect.yaml --name detect --device xpu
 
 # yolo-pose
-python main.py train --task pose --model yolo26n-pose.pt --data dataset/yolo/pose.yaml --name pose --device xpu
+python main.py train --task pose --model yolo26n-pose.pt --data dataset/export/pose.yaml --name pose --device xpu
 
 # yolo-obb
-python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/yolo/obb.yaml --name obb --device xpu
+python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/export/obb.yaml --name obb --device xpu
 
 # crnn
-python main.py train --task crnn --data dataset/crnn --device xpu --epochs 20 --batch 128
+python main.py train --task crnn --data dataset/export/crnn --device xpu --epochs 20 --batch 128
 
 # validate yolo
-python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/yolo/pose.yaml --device xpu
+python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/export/pose.yaml --device xpu
 # validate crnn
-python main.py val --task crnn --data dataset/crnn --weights weights/crnn_scale/best.pt --device xpu
+python main.py val --task crnn --data dataset/export/crnn --weights weights/crnn_scale/best.pt --device xpu
 ```
 
 ### 5. 推理
@@ -131,7 +136,7 @@ python -m tools infer --config configs/pipeline_classical.yaml --input data/full
 ### 6. 权重导出
 
 ```bash
-python -m tools export --weights outputs/train/detect/weights/best.pt --format openvino
+python main.py export --weights outputs/train/detect/weights/best.pt --format openvino
 ```
 
 ### 7. 图形界面
