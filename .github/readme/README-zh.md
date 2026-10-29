@@ -47,10 +47,11 @@ pip install -r requirements.txt
 
 ### 1. 校验模型权重
 
-训练前，需要、校验权重文件的 SHA256：
+训练前需要校验权重文件的 SHA256。只给路径时打印哈希，复制它作为第二个参数再执行一次即可校验：
 
 ```bash
 python main.py verify weights/yolo26n.pt
+python main.py verify weights/yolo26n.pt <sha256>
 ```
 
 ### 2. 获取数据

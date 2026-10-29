@@ -17,9 +17,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def add_verify_parser(sub: argparse._SubParsersAction) -> None:
-    r = sub.add_parser("verify", help="按给定 SHA256 校验权重文件")
+    r = sub.add_parser("verify", help="计算权重 SHA256；给出期望值时进行校验")
     r.add_argument("path", help="weight file path (absolute or relative)")
-    r.add_argument("sha256", help="expected SHA256 hex digest")
+    r.add_argument("sha256", nargs="?", help="expected SHA256 hex digest")
     r.set_defaults(func=cmd_verify)
 
 
@@ -27,17 +27,21 @@ def cmd_verify(args: argparse.Namespace) -> None:
     path = Path(args.path)
     if not path.is_file():
         raise SystemExit(f"file not found: {path}")
+    actual = sha256_file(path)
+    if not args.sha256:
+        print(f"path:   {path.resolve()}")
+        print(f"sha256: {actual}")
+        print(f"复制上面的 SHA256，重新执行以校验：\n  python main.py verify {args.path} {actual}")
+        return
     expected = args.sha256.strip().lower()
     if expected.startswith("sha256:"):
         expected = expected.split(":", 1)[1]
-    actual = sha256_file(path)
-    print(f"path:     {path.resolve()}")
-    print(f"expected: {expected}")
-    print(f"actual:   {actual}")
     if actual == expected:
+        print(f"path:   {path.resolve()}")
+        print(f"sha256: {actual}")
         print("checksum OK")
         return
-    raise SystemExit("checksum MISMATCH")
+    raise SystemExit(f"checksum MISMATCH\n  path:     {path.resolve()}\n  expected: {expected}\n  actual:   {actual}")
 
 
 def sha256_file(path: str | Path) -> str:
