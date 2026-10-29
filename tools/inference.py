@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
-import math
 import time
 from pathlib import Path
 
@@ -11,7 +9,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
     add_infer_parser(sub)
-    add_evaluate_parser(sub)
 
 
 def add_infer_parser(sub: argparse._SubParsersAction) -> None:
@@ -26,13 +23,6 @@ def add_infer_parser(sub: argparse._SubParsersAction) -> None:
                    help="Maximum number of images to process in directory mode")
     p.set_defaults(func=cmd_infer)
 
-
-def add_evaluate_parser(sub: argparse._SubParsersAction) -> None:
-    q = sub.add_parser("evaluate", help="用真值评测算术误差")
-    q.add_argument("--results", required=True, help="results.json file path")
-    q.add_argument("--gt-jsonl", default=None, help="Synthetic GT jsonl produced by `render`")
-    q.add_argument("--gold-csv", default=None, help="Gold CSV: file,value,range_min,range_max")
-    q.set_defaults(func=cmd_evaluate)
 
 def collect_images(input_path: Path, max_images=None) -> list[Path]:
     if input_path.is_file():
@@ -130,73 +120,3 @@ def cmd_infer(args: argparse.Namespace) -> None:
           f"failure rate {1 - n_ok / len(rows) if rows else 0:.1%}, elapsed {elapsed:.1f}s")
     print(f"Results: {out_dir / 'readings.csv'} and {out_dir / 'results.json'}")
 
-def load_gt_jsonl(path: Path) -> dict[str, dict]:
-    gt = {}
-    with path.open(encoding="utf-8") as f:
-        for line in f:
-            d = json.loads(line)
-            gt[d["file"]] = d
-    return gt
-
-def load_gold_csv(path: Path) -> dict[str, dict]:
-    gt = {}
-    with path.open(encoding="utf-8-sig") as f:
-        for row in csv.DictReader(f):
-            gt[row["file"]] = {
-                "pointer_value": float(row["value"]),
-                "range": (float(row["range_min"]), float(row["range_max"])),
-                "pointer_angle_deg": None,
-            }
-    return gt
-
-def cmd_evaluate(args: argparse.Namespace) -> None:
-    if bool(args.gt_jsonl) == bool(args.gold_csv):
-        raise SystemExit("--gt-jsonl 与 --gold-csv 二选一")
-    results = json.loads(Path(args.results).read_text(encoding="utf-8"))
-    rows = results["rows"]
-    gt = load_gt_jsonl(Path(args.gt_jsonl)) if args.gt_jsonl else load_gold_csv(Path(args.gold_csv))
-
-    fs_errors, ang_errors, evaluated = [], [], 0
-    n_total, n_fail = 0, 0
-    for row in rows:
-        key = row["file"]
-        if key not in gt or row["dial"] != 0:
-            continue
-        g = gt[key]
-        n_total += 1
-        if row["rejected"] or row["value"] is None:
-            n_fail += 1
-            continue
-        vmin, vmax = g.get("range") or (g["spec"]["value_min"], g["spec"]["value_max"])
-        fs_errors.append(abs(row["value"] - g["pointer_value"]) / (vmax - vmin) * 100.0)
-        if g.get("pointer_angle_deg") is not None and row.get("pointer_angle_deg") is not None:
-            diff = abs((row["pointer_angle_deg"] - g["pointer_angle_deg"] + 180) % 360 - 180)
-            ang_errors.append(diff)
-        evaluated += 1
-
-    n = len(fs_errors)
-    print(f"Sample {n_total}(Success {evaluated}, Failure {n_fail}, Failure Rate "
-          f"{n_fail / n_total:.1%}）" if n_total else "No samples evaluated")
-
-    def stat(xs):
-        xs = sorted(xs)
-        if not xs:
-            return "—"
-        return (f"MSE {sum(xs) / len(xs):.3f} / "
-                f"P90 {xs[min(len(xs) - 1, int(math.ceil(0.9 * len(xs))) - 1)]:.3f} / "
-                f"MAX {xs[-1]:.3f}")
-
-    print(f"%FS Error(%): {stat(fs_errors)}")
-    print(f"Corner Error(°): {stat(ang_errors)}")
-
-    out = Path(args.results).parent / "evaluation.json"
-    out.write_text(json.dumps({
-        "n_total": n_total, "n_fail": n_fail,
-        "failure_rate": round(n_fail / n_total, 4) if n_total else None,
-        "fs_error_pct": {
-            "mean": round(sum(fs_errors) / n, 4) if n else None,
-            "max": round(max(fs_errors), 4) if n else None,
-        },
-        "angle_mae_deg": round(sum(ang_errors) / len(ang_errors), 4) if ang_errors else None,
-    }, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"Metrics written to {out}")

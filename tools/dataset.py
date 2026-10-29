@@ -54,19 +54,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--seed", type=int, default=42)
     q.set_defaults(func=cmd_prepare)
 
-    r = sub.add_parser("render", help="渲染带全真值的合成表盘")
-    r.add_argument("--out-dir", default="outputs/synthetic")
-    r.add_argument("--count", type=int, default=100)
-    r.add_argument("--seed", type=int, default=0)
-    r.add_argument("--preset", type=int, default=None,
-                   help="render a specific preset (0-7) instead of random")
-    r.add_argument("--pointer-value", type=float, default=None, help="fixed pointer reading")
-    r.set_defaults(func=cmd_render)
-
     s = sub.add_parser("export-synth", help="导出合成数据集为 YOLO / CRNN 训练标签")
     s.add_argument("--source", default="dataset/synth", help="生成数据集目录")
-    s.add_argument("--out", default="dataset/yolo", help="YOLO 任务输出根目录")
-    s.add_argument("--crnn-out", default="dataset/crnn", help="CRNN 条带输出根目录")
+    s.add_argument("--out", default="dataset/export", help="输出根目录（各任务与 crnn 子目录）")
     s.add_argument("--tasks", default="detect,pose,obb,text,crnn",
                    help="逗号分隔：detect,pose,obb,text,crnn 或 all")
     s.add_argument("--limit", type=int, default=None, help="只导出前 N 个场景（调试用）")
@@ -179,31 +169,6 @@ def cmd_prepare(args: argparse.Namespace) -> None:
     out = Path(args.out_root) if args.out_root else ds_root / "dataset_yolo"
     _prepare_task("detect", ds_root / "full" / "clock", out, args.val_ratio, args.seed)
     _prepare_task("obb", ds_root / "crops" / "clock", out, args.val_ratio, args.seed)
-
-
-def cmd_render(args: argparse.Namespace) -> None:
-    from gauge.core.imageio import imwrite_unicode
-    from gauge.render import PRESETS, random_spec, render_gauge
-
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    rng = random.Random(args.seed)
-    manifest = out_dir / "gt.jsonl"
-    with manifest.open("w", encoding="utf-8") as f:
-        for i in range(args.count):
-            spec = random_spec(rng, seed=args.seed * 10000 + i)
-            if args.preset is not None:
-                vmin, vmax, step, unit = PRESETS[args.preset]
-                spec.value_min, spec.value_max, spec.unit = vmin, vmax, unit
-                spec.n_major = int(round((vmax - vmin) / step)) + 1
-            if args.pointer_value is not None:
-                spec.pointer_value = args.pointer_value
-            img, gt = render_gauge(spec)
-            name = f"synth_{i:04d}.jpg"
-            imwrite_unicode(out_dir / name, img)
-            gt["file"] = name
-            f.write(json.dumps(gt, ensure_ascii=False) + "\n")
-    print(f"Rendered {args.count} images -> {out_dir} (Ground truth manifest: {manifest})")
 
 
 def _clamp(value: float) -> float:
@@ -398,7 +363,7 @@ def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict
 def cmd_export_synth(args: argparse.Namespace) -> None:
     source = Path(args.source)
     out = Path(args.out)
-    crnn_out = Path(args.crnn_out)
+    crnn_out = out / "crnn"
     tasks = [task.strip() for task in args.tasks.split(",") if task.strip()]
     if "all" in tasks:
         tasks = list(YOLO_TASKS) + ["crnn"]
@@ -412,4 +377,4 @@ def cmd_export_synth(args: argparse.Namespace) -> None:
             _export_crnn(scenes, crnn_out, args.crnn_height, args.crnn_width)
         else:
             _export_yolo(scenes, out, task)
-    print(f"YOLO datasets -> {out.resolve()}  CRNN strips -> {crnn_out.resolve()}")
+    print(f"datasets -> {out.resolve()}")

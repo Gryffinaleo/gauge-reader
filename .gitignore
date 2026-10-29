@@ -31,6 +31,7 @@ dist/
 /dataset/synth/progress.json
 /dataset/yolo/
 /dataset/crnn/
+/dataset/export/
 
 # outputs and weights
 /outputs/

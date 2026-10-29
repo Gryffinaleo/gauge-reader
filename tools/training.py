@@ -6,8 +6,6 @@ from pathlib import Path
 
 import yaml
 
-from tools.check import verify_weights
-
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TASKS = ("auto", "detect", "obb", "pose", "crnn")
 TASK_MODELS = {
@@ -56,9 +54,6 @@ def add_train_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--pose-weight", type=float, default=None,
                    help="Keypoint loss weight for pose (default: Ultralytics value)")
     p.add_argument("--project", default="outputs/train")
-    p.add_argument("--manifest", default="configs/weights_sha256.json",
-                   help="SHA256 manifest for weight verification")
-    p.add_argument("--no-checksum", action="store_true", help="Skip weight SHA256 verification")
     p.set_defaults(func=cmd_train)
 
 
@@ -83,15 +78,19 @@ def add_val_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def add_export_parser(sub: argparse._SubParsersAction) -> None:
-    q = sub.add_parser("export", help="Export to ONNX/OpenVINO and write X-AnyLabeling yaml")
+    q = sub.add_parser("export", help="Export to ONNX/OpenVINO or other Ultralytics formats")
     q.add_argument("--weights", required=True)
-    q.add_argument("--format", choices=["onnx", "openvino"], default="openvino")
+    q.add_argument("--format", default="openvino",
+                   help="openvino, onnx, torchscript, engine, coreml, tflite, rknn, ...")
     q.add_argument("--imgsz", type=int, default=640)
     q.add_argument("--device", default="cpu")
     q.add_argument("--name", default=None)
     q.add_argument("--conf-threshold", type=float, default=0.25)
     q.add_argument("--max-det", type=int, default=300)
     q.add_argument("--classes", default=None)
+    q.add_argument("--half", action="store_true", help="FP16 export")
+    q.add_argument("--int8", action="store_true", help="INT8 export (needs calibration data)")
+    q.add_argument("--dynamic", action="store_true", help="Dynamic input shapes")
     q.set_defaults(func=cmd_export)
 
 
@@ -269,7 +268,6 @@ def _crnn_train(args: argparse.Namespace) -> None:
 
     net = _crnn_net_class()()
     if args.model:
-        _verify_training_weights([args.model], args)
         net.load_state_dict(torch.load(args.model, map_location="cpu"))
     net.to(device)
     optimizer = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -334,27 +332,6 @@ def _crnn_validate(args: argparse.Namespace) -> None:
           f"val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f}")
 
 
-def _verify_training_weights(names, args: argparse.Namespace) -> None:
-    if args.no_checksum:
-        print("weight checksum skipped (--no-checksum)")
-        return
-    paths = []
-    for name in names:
-        if not name:
-            continue
-        path = Path(name)
-        if path.is_file() or name.startswith("weights/"):
-            paths.append(path)
-    if not paths:
-        return
-    results = verify_weights(paths, args.manifest)
-    for result in results:
-        print(f"checksum {result['status']:9s} {result['path']}")
-    failed = [result for result in results if result["status"] in ("mismatch", "missing")]
-    if failed:
-        raise SystemExit(f"weight checksum failed: {[result['path'] for result in failed]}")
-
-
 def cmd_train(args: argparse.Namespace) -> None:
     if args.task == "crnn":
         _crnn_train(args)
@@ -363,7 +340,6 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     data_yaml = Path(args.data)
     model_name = _resolve_model(args)
-    _verify_training_weights([model_name], args)
     trainer = YoloTrainer(model_name=model_name, device=args.device,
                           task=None if args.task == "auto" else args.task)
     task = trainer.task
@@ -493,7 +469,9 @@ def cmd_export(args: argparse.Namespace) -> None:
     classes_override = args.classes.split(",") if args.classes else None
     print(f"\nExporting as {args.format.upper()} ...")
     export_path = Path(model.export(format=args.format, imgsz=args.imgsz,
-                                    device=args.device, verbose=False))
+                                    device=args.device, half=args.half,
+                                    int8=args.int8, dynamic=args.dynamic,
+                                    verbose=False))
     print(f"Exported: {export_path}")
     if args.format == "onnx":
         _anylabeling_yaml(model, export_path, name, args.conf_threshold,
