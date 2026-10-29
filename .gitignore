@@ -25,9 +25,6 @@ dist/
 # data
 /dataset/synth/
 /dataset/export/
-/dataset/blender_project/
-/dataset/scene_file/
-/dataset/font_files/
 
 # outputs and weights
 /outputs/
