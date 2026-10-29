@@ -74,8 +74,8 @@ wslc pull docker.m.daocloud.io/linuxserver/blender:latest
 # It is recommended to change the default wslc container storage location before running
 # See https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings
 
-bash build_dataset.sh --count 200
-bash build_dataset.sh --count 200 --variant decimal --out outputs/synth_decimal
+bash build_dataset.sh --count 2000 --engine blender --device optix # using optix + blender headless
+bash build_dataset.sh --count 200 --out outputs/synth              # using blender container
 python gauge/synth/validate.py --dataset dataset/synth
 ```
 
