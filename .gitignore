@@ -29,6 +29,8 @@ dist/
 /dataset/synth/annotations/
 /dataset/synth/manifest.jsonl
 /dataset/synth/progress.json
+/dataset/yolo/
+/dataset/crnn/
 
 # outputs and weights
 /outputs/

@@ -152,7 +152,35 @@ python gauge/synth/validate.py --dataset dataset/synth
 退出码为 0 才算通过；标注包含量程/分度/刻度文本（含小数点）、指针角与读数、7 个关键点、
 表盘单应与椭圆、`arcs[].ticks[].obb8` 与 `label.role`，训练标签全部由该 JSON 派生。
 
-### 4. 容器与挂载注意事项
+### 4. 导出训练标签
+
+```bash
+# 一次导出全部任务：YOLO detect / pose / OBB / text + CRNN 条带
+python -m tools export-synth --source dataset/synth --out dataset/yolo --crnn-out dataset/crnn
+
+# 只导出部分任务；--limit 用于小批调试
+python -m tools export-synth --tasks detect,pose,crnn --limit 100
+```
+
+产物：
+
+```text
+dataset/yolo/
+├── detect/{images,labels}/{train,val}  + detect.yaml     # 表盘框, class=gauge
+├── pose/{images,labels}/{train,val}    + pose.yaml       # 7 关键点 + kpt_shape
+├── obb/{images,labels}/{train,val}     + obb.yaml        # scale / center / pointer
+└── text/{images,labels}/{train,val}    + text.yaml       # 刻度文本框, class=text
+
+dataset/crnn/
+├── images/{train,val}/*.png            # 32×128 灰度条带
+├── labels/{train,val}.txt              # 路径<TAB>文本
+└── charset.txt                         # 0123456789.-
+```
+
+pose 标签顺序固定为 `center, pointer_tip, pointer_tail, arc_start, arc_end,
+dial_top, dial_right`；CRNN 只导出 `role=value` 且内容为数字的标签。
+
+### 5. 容器与挂载注意事项
 
 - **入口必须覆盖**：镜像默认入口是 s6 的 `/init`，脚本已显式加 `--entrypoint /usr/bin/blender`；
 - **挂载用 Windows 路径**：WSLc 下必须写 `-v 'E:\tasks\gauge-reader:/work'`，写成 `/mnt/e/...` 容器内看不到；
@@ -172,13 +200,17 @@ python gauge/synth/validate.py --dataset dataset/synth
 仓库根 `main.py` 是训练 / 验证 / 推理的统一入口；`python -m tools` 保留全部底层命令。
 
 ```bash
-# 训练（任务由模型或 --task 决定）
-python main.py train --task detect --model weights/yolo26n.pt     --data data/dataset_yolo/detect.yaml --name detect
-python main.py train --task obb    --model weights/yolo26n-obb.pt --data data/dataset_yolo/obb.yaml    --name obb
-python main.py train --task pose   --model yolo26n-pose.pt --data dataset/yolo/pose.yaml --name pose
+# 训练（--device 支持 cpu / cuda / xpu；YOLO 在 xpu 上自动关闭 AMP 与 plots）
+python main.py train --task detect --model weights/yolo26n.pt     --data data/dataset_yolo/detect.yaml --name detect --device xpu
+python main.py train --task obb    --model weights/yolo26n-obb.pt --data data/dataset_yolo/obb.yaml    --name obb    --device xpu
+python main.py train --task pose   --model yolo26n-pose.pt        --data dataset/yolo/pose.yaml       --name pose   --device xpu
 
-# 验证（自动读取 checkpoint 的 task；--task 可做一致性校验）
-python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/yolo/pose.yaml
+# CRNN 刻度识别（PyTorch XPU / CUDA / CPU；数据由 export-synth 生成）
+python main.py train --task crnn --data dataset/crnn --device xpu --epochs 20 --batch 128
+python main.py val   --task crnn --data dataset/crnn --device xpu --weights weights/crnn_scale/best.pt
+
+# 验证 YOLO（自动读取 checkpoint 的 task；--task 可做一致性校验）
+python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/yolo/pose.yaml --device xpu
 
 # 读数推理（S0 → S4，产物与 tools infer 一致）
 python main.py infer --input data/full/clock --output outputs/run --viz --max-images 20
@@ -196,11 +228,13 @@ flip_idx: [0, 1, 2, 3, 4, 5, 6]
 names: {0: gauge}
 ```
 
+CRNN 训练读取 `dataset/crnn/labels/{train,val}.txt`（路径<TAB>文本）与 `charset.txt`；
+最佳权重默认写到 `weights/crnn_scale/best.pt`（与推理侧 `stages.scale.weights` 一致），
+每轮同时保存 `last.pt`。`--model` 可指定已有 checkpoint 继续训练；`--lr`、`--weight-decay`、
+`--input-height`、`--input-width`、`--weights-out` 可覆盖默认值。
+
 已训 YOLO 权重在 `weights/`（detect mAP50≈0.995、OBB mAP50≈0.994）；导出仍用
 `python -m tools export --weights <best.pt> --format openvino`。
-
-CRNN 刻度识别模型的训练在独立机器上进行；把训练好的 `state_dict` 放到
-`weights/crnn_scale/best.pt` 即可被 S3 自动加载（网络结构见 `gauge/stages/scale.py::_crnn_net_class`）。
 
 ## 读数流水线
 
