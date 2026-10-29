@@ -10,7 +10,7 @@ homography, keypoints).
 Only one command is supported for building a dataset:
 
 ```bash
-bash scripts/build_dataset.sh --count 200
+bash build_dataset.sh --count 200
 ```
 
 See the repository README ("构建合成数据集") for Docker/WSLc setup.

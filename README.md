@@ -40,7 +40,6 @@ python -c "import torch; print(torch.version.cuda); print(torch.cuda.is_availabl
 After the environment prints the expected output, install the remaining dependencies:
 
 ```bash
-# requirements.txt is a pip freeze from this machine; remove the -e and file:/// local-path lines before using it elsewhere
 pip install -r requirements.txt
 ```
 

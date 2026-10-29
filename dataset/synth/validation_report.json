@@ -1,0 +1,8 @@
+{
+ "dataset": "E:/tasks/gauge-reader/dataset/synth",
+ "files": 2000,
+ "ok": 2000,
+ "failed": 0,
+ "gauges": 2880,
+ "failures": []
+}

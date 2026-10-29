@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the synthetic gauge dataset — the ONLY supported entry point.
 #
-#   bash scripts/build_dataset.sh --count 200
+#   bash build_dataset.sh --count 200
 #
 # It pulls the Blender image if needed, renders inside the container, shows a live
 # progress bar and validates the result. Docker and WSLc are both supported
@@ -9,7 +9,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO="$SCRIPT_DIR"
 cd "$REPO"
 
 # Keep MSYS from rewriting mount paths / --entrypoint arguments.
@@ -27,7 +27,7 @@ DO_VALIDATE=1
 
 usage() {
   cat <<'EOF'
-Usage: bash scripts/build_dataset.sh [options]
+Usage: bash build_dataset.sh [options]
 
   --count N          number of scenes to render (default: from config)
   --start N          first seed (default: from config)
@@ -81,16 +81,41 @@ find_python() {
   return 1
 }
 
+# Resolve an engine by name, then by common install locations. Windows terminals
+# do not always export WSL/Docker to the Git-Bash PATH, so "command -v" alone is
+# not reliable here.
+find_engine() {
+  local name="$1" candidate
+  command -v "$name" >/dev/null 2>&1 && { printf '%s' "$name"; return 0; }
+  command -v "$name.exe" >/dev/null 2>&1 && { printf '%s' "$name.exe"; return 0; }
+  for candidate in \
+    "/c/Program Files/WSL/$name" \
+    "/c/Program Files/WSL/$name.exe" \
+    "/mnt/c/Program Files/WSL/$name.exe" \
+    "/c/Program Files/Docker/Docker/resources/bin/$name" \
+    "/c/Program Files/Docker/Docker/resources/bin/$name.exe" \
+    "/mnt/c/Program Files/Docker/Docker/resources/bin/$name.exe" \
+    "/usr/bin/$name" \
+    "/usr/local/bin/$name"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 if [[ "$ENGINE" == "auto" ]]; then
-  if command -v wslc >/dev/null 2>&1; then
-    ENGINE="wslc"
-  elif command -v docker >/dev/null 2>&1; then
-    ENGINE="docker"
+  if ENGINE="$(find_engine wslc)"; then
+    :
+  elif ENGINE="$(find_engine docker)"; then
+    :
   else
-    die "neither 'wslc' nor 'docker' found on PATH"
+    die "neither 'wslc' nor 'docker' found (PATH + common install dirs). Install one, or pass --engine '/c/Program Files/WSL/wslc'"
   fi
+else
+  ENGINE="$(find_engine "$ENGINE")" || die "engine '$ENGINE' not found (PATH + common install dirs)"
 fi
-command -v "$ENGINE" >/dev/null 2>&1 || die "engine '$ENGINE' not found on PATH"
 
 PY="$(find_python || true)"
 

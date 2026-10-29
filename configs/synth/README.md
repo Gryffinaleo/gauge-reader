@@ -1,6 +1,6 @@
 # configs/synth — synthetic generation configs
 
-`synth.json` is the default config used by `scripts/build_dataset.sh`.
+`synth.json` is the default config used by `build_dataset.sh`.
 
 Keys (all optional, defaults in `gauge/synth/config.py`):
 

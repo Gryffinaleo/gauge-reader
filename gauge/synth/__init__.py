@@ -11,7 +11,7 @@ Public entry point::
     manifest = generate("configs/synth/synth.json", "dataset/synth", count=200)
 
 The supported external workflow is the single shell script
-``scripts/build_dataset.sh`` (see the repository README); this API exists for
+``build_dataset.sh`` (repository root; see the README); this API exists for
 programmatic use and for the script itself.
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ def generate(
     except ImportError as exc:  # pragma: no cover - host-side guard
         raise RuntimeError(
             "gauge.synth.generate() must run inside Blender's Python. "
-            "Use the single supported entry point: bash scripts/build_dataset.sh "
+            "Use the single supported entry point: bash build_dataset.sh "
             "(see README '构建合成数据集')."
         ) from exc
 

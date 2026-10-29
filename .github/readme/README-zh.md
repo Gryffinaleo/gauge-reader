@@ -40,7 +40,6 @@ python -c "import torch; print(torch.version.cuda); print(torch.cuda.is_availabl
 正常输出后，安装其他依赖项：
 
 ```bash
-# requirements.txt 为本机 pip freeze 结果；跨机器使用时先删除其中的 -e 与 file:/// 本机路径行
 pip install -r requirements.txt
 ```
 
