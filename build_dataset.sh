@@ -227,8 +227,8 @@ LOG_FILE="$OUT/render.log"
 : > "$LOG_FILE"
 rm -f "$OUT/progress.json"
 
-[[ -f "$REPO/references/SyncG/blender_project/fakemeter_oil_new.blend" ]] \
-  || die "missing Blender scene: references/SyncG/blender_project/fakemeter_oil_new.blend"
+[[ -f "$REPO/dataset/blender_project/fakemeter_oil_new.blend" ]] \
+  || die "missing Blender scene: dataset/blender_project/fakemeter_oil_new.blend"
 
 # --------------------------------------------------------------- render backend
 CONTAINER=""
@@ -244,7 +244,7 @@ if [[ "$CONTAINER_MODE" == 1 ]]; then
   OUT_WORK="$(to_work "$OUT")"
   CMD=( "$ENGINE" run --rm --name "$CONTAINER" -v "${MOUNT}:/work"
         --entrypoint /usr/bin/blender "$IMAGE"
-        -b /work/references/SyncG/blender_project/fakemeter_oil_new.blend
+        -b /work/dataset/blender_project/fakemeter_oil_new.blend
         -noaudio --python-exit-code 1
         -P /work/gauge/synth/_blender_entry.py --
         --config "$CONFIG_WORK" --out "$OUT_WORK" --variant "$VARIANT"
@@ -252,7 +252,7 @@ if [[ "$CONTAINER_MODE" == 1 ]]; then
 else
   log "engine=blender (headless) blender=$BLENDER_BIN"
   CMD=( "$BLENDER_BIN"
-        -b references/SyncG/blender_project/fakemeter_oil_new.blend
+        -b dataset/blender_project/fakemeter_oil_new.blend
         -noaudio --python-exit-code 1
         -P gauge/synth/_blender_entry.py --
         --config "$(to_native "$CONFIG")" --out "$(to_native "$OUT")" --variant "$VARIANT"

@@ -14,7 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SUPPORTED_VARIANTS = ("main", "decimal")
 
 DEFAULTS: dict = {
-    "asset_root": "references/SyncG",
+    "asset_root": "dataset",
     "catalog": "configs/gauge_catalog.json",
     "output": "dataset/synth",
     "width": 1280,

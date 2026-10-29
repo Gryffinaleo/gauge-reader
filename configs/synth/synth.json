@@ -1,5 +1,5 @@
 {
-  "asset_root": "references/SyncG",
+  "asset_root": "dataset",
   "catalog": "configs/gauge_catalog.json",
   "output": "dataset/synth",
   "width": 1280,
