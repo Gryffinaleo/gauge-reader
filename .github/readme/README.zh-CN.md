@@ -4,16 +4,15 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License" /></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License" /></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python" />
   <img src="https://img.shields.io/badge/PyTorch-XPU-EE4C2C.svg" alt="PyTorch XPU" />
   <img src="https://img.shields.io/badge/Ultralytics-YOLO26-111F68.svg" alt="YOLO26" />
 </p>
 
 <p align="center">
-  <a href="README.md">🏠 首页</a> ·
-  <strong>🇨🇳 简体中文</strong> ·
-  <a href="README-us.md">🇺🇸 English</a>
+  <a href="../../README.md">🇺🇸 English</a> ·
+  <strong>🇨🇳 简体中文</strong>
 </p>
 
 ## 背景
@@ -57,7 +56,12 @@ pip install -e ".[export,data]"
 ```bash
 python -m tools check-weights               # 校验清单中的全部权重
 python -m tools check-weights --write weights/yolo26n.pt weights/yolo26n-obb.pt
+
+# 指定权重与 SHA256 直接校验（路径可绝对或相对）
+python main.py verify weights/yolo26n.pt 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
 ```
+
+`main.py verify` 会打印解析后的路径、期望值与实际值，通过时输出 `checksum OK`，不匹配时以非零码退出并输出 `checksum MISMATCH`。
 
 下载新权重后可用 `--write` 追加校验项。`main.py train` 会自动校验本地权重，校验失败直接终止；`--no-checksum` 可临时关闭，`--manifest` 可指定其他清单。
 
@@ -156,7 +160,8 @@ gauge-reader/
 ├── data/                # 实拍数据集（gitignore）
 ├── weights/             # 模型权重（gitignore）
 ├── gui/GUI.py           # 单文件图形界面
-├── main.py              # train / val / infer 统一入口
+├── .github/readme/      # 多语言 README（zh-CN）
+├── main.py              # train / val / infer / verify 统一入口
 ├── build_dataset.sh     # 合成数据构建入口（Docker / WSLc）
 └── environment_xpu.yaml # Intel XPU 环境
 ```
@@ -183,4 +188,4 @@ gauge-reader/
 
 ## 开源协议
 
-[MIT](LICENSE) © 2026 gauge-reader contributors
+[MIT](../../LICENSE) © 2026 gauge-reader contributors

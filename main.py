@@ -1,20 +1,21 @@
-"""Single entry point for training, validation and reading inference."""
+"""Single entry point for training, validation, inference and checksum checks."""
 from __future__ import annotations
 
 import argparse
 
-from tools import inference, training
+from tools import check, inference, training
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="gauge-reader: train / validate YOLO models or run the reading pipeline",
+        description="gauge-reader: train / val / infer / verify",
     )
     sub = parser.add_subparsers(dest="command", required=True)
     training.add_train_parser(sub)
     training.add_val_parser(sub)
     inference.add_infer_parser(sub)
+    check.add_verify_parser(sub)
     return parser
 
 

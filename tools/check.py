@@ -24,6 +24,32 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--allow-missing", action="store_true", help="缺少权重文件时只告警")
     q.set_defaults(func=cmd_check_weights)
 
+    add_verify_parser(sub)
+
+
+def add_verify_parser(sub: argparse._SubParsersAction) -> None:
+    r = sub.add_parser("verify", help="按给定 SHA256 校验权重文件")
+    r.add_argument("path", help="weight file path (absolute or relative)")
+    r.add_argument("sha256", help="expected SHA256 hex digest")
+    r.set_defaults(func=cmd_verify)
+
+
+def cmd_verify(args: argparse.Namespace) -> None:
+    path = Path(args.path)
+    if not path.is_file():
+        raise SystemExit(f"file not found: {path}")
+    expected = args.sha256.strip().lower()
+    if expected.startswith("sha256:"):
+        expected = expected.split(":", 1)[1]
+    actual = sha256_file(path)
+    print(f"path:     {path.resolve()}")
+    print(f"expected: {expected}")
+    print(f"actual:   {actual}")
+    if actual == expected:
+        print("checksum OK")
+        return
+    raise SystemExit("checksum MISMATCH")
+
 
 def sha256_file(path: str | Path) -> str:
     digest = hashlib.sha256()
