@@ -23,14 +23,7 @@ dist/
 !.env.example
 
 # data
-/data/
-/dataset/syncg_v2/
-/dataset/synth/images/
-/dataset/synth/annotations/
-/dataset/synth/manifest.jsonl
-/dataset/synth/progress.json
-/dataset/yolo/
-/dataset/crnn/
+/dataset/synth/
 /dataset/export/
 
 # outputs and weights
@@ -40,7 +33,6 @@ dist/
 *.pth
 
 # tools and docs
-/.zcode/
 /references/
 /docs/
 

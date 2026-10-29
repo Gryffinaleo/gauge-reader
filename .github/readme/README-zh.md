@@ -50,8 +50,7 @@ pip install -r requirements.txt
 训练前需要校验权重文件的 SHA256。
 
 ```bash
-python main.py verify weights/yolo26n.pt
-python main.py verify weights/yolo26n.pt <sha256>
+python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 ```
 
 ### 2. 获取数据

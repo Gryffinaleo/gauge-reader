@@ -50,8 +50,7 @@ pip install -r requirements.txt
 Before training, verify the weight file's SHA256. With only a path it prints the digest; copy that value as the second argument to verify:
 
 ```bash
-python main.py verify weights/yolo26n.pt
-python main.py verify weights/yolo26n.pt <sha256>
+python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 ```
 
 ### 2. Get data
