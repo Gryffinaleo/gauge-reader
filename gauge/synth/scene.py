@@ -6,6 +6,12 @@ from mathutils import Vector
 
 from gauge.synth.constants import GEN_PREFIX
 
+DEVICE_ORDER = {
+    "auto": ("CUDA", "OPTIX"),
+    "cuda": ("CUDA",),
+    "optix": ("OPTIX",),
+}
+
 
 def active_collection():
     coll = bpy.data.collections.get("silence")
@@ -42,10 +48,32 @@ def hide_sources(flag: bool = True) -> None:
             obj.hide_render = flag
 
 
-def scene_setup(cfg: dict) -> None:
+def configure_device(scene, cfg: dict) -> str:
+    """Select the Cycles device; a GPU request falls back to CPU when unavailable."""
+    requested = str(cfg.get("device", "auto")).lower()
+    if requested != "cpu":
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for device_type in DEVICE_ORDER[requested]:
+            try:
+                prefs.compute_device_type = device_type
+            except TypeError:  # build without that backend
+                continue
+            prefs.get_devices()
+            gpus = [device for device in prefs.devices if device.type == device_type]
+            if not gpus:
+                continue
+            for device in prefs.devices:
+                device.use = device.type == device_type
+            scene.cycles.device = "GPU"
+            return device_type.lower()
+    scene.cycles.device = "CPU"
+    return "cpu"
+
+
+def scene_setup(cfg: dict) -> str:
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    device = configure_device(scene, cfg)
     scene.cycles.samples = int(cfg["samples"])
     scene.cycles.use_denoising = bool(cfg.get("denoise", True))
     scene.cycles.max_bounces = int(cfg.get("max_bounces", 4))
@@ -63,6 +91,7 @@ def scene_setup(cfg: dict) -> None:
         scene.render.threads = threads
     if scene.cycles.preview_samples:
         scene.cycles.preview_samples = 8
+    return device
 
 
 def setup_world(asset_root: Path, rng) -> None:

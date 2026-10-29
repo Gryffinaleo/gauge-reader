@@ -2,6 +2,7 @@
   "asset_root": "dataset",
   "catalog": "configs/gauge_catalog.json",
   "output": "dataset/synth",
+  "device": "auto",
   "width": 1280,
   "height": 720,
   "samples": 16,

@@ -24,6 +24,7 @@ OUT=""
 COUNT=""
 START=""
 VARIANT="main"
+DEVICE=""
 GIT_COMMIT=""
 DO_VALIDATE=1
 
@@ -35,6 +36,7 @@ Usage: bash build_dataset.sh [options]
   --start N          first seed (default: from config)
   --out DIR          output directory (default: from config, usually dataset/synth)
   --variant NAME     main (default) or decimal
+  --device DEVICE    Cycles device: auto (default), cpu, cuda or optix
   --config FILE      generation config (default: configs/synth/synth.json)
   --engine ENGINE    auto (default), wslc, docker or blender (headless, no container)
   --blender PATH     local Blender executable (implies --engine blender)
@@ -57,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --start) START="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --variant) VARIANT="$2"; shift 2 ;;
+    --device) DEVICE="$2"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
     --engine) ENGINE="$2"; shift 2 ;;
     --blender) BLENDER_BIN="$2"; shift 2 ;;
@@ -70,6 +73,11 @@ done
 
 log()  { printf '[build-dataset] %s\n' "$*"; }
 die()  { printf '[build-dataset][error] %s\n' "$*" >&2; exit 1; }
+
+case "$DEVICE" in
+  ""|auto|cpu|cuda|optix) ;;
+  *) die "unknown device: $DEVICE (auto, cpu, cuda, optix)" ;;
+esac
 
 # ---------------------------------------------------------------- prerequisites
 find_python() {
@@ -242,7 +250,12 @@ if [[ "$CONTAINER_MODE" == 1 ]]; then
   CONTAINER="synth-render-$$"
   CONFIG_WORK="$(to_work "$CONFIG")"
   OUT_WORK="$(to_work "$OUT")"
-  CMD=( "$ENGINE" run --rm --name "$CONTAINER" -v "${MOUNT}:/work"
+  GPU_ARGS=()
+  if [[ "$DEVICE" =~ ^(cuda|optix)$ ]] && [[ "$(basename "$ENGINE")" == docker* ]]; then
+    GPU_ARGS=( --gpus all )
+    log "docker GPU requested, passing --gpus all (needs nvidia-container-toolkit)"
+  fi
+  CMD=( "$ENGINE" run --rm --name "$CONTAINER" "${GPU_ARGS[@]}" -v "${MOUNT}:/work"
         --entrypoint /usr/bin/blender "$IMAGE"
         -b /work/dataset/blender_project/fakemeter_oil_new.blend
         -noaudio --python-exit-code 1
@@ -258,8 +271,9 @@ else
         --config "$(to_native "$CONFIG")" --out "$(to_native "$OUT")" --variant "$VARIANT"
         --git-commit "$COMMIT" )
 fi
-log "config=$CONFIG out=$OUT variant=$VARIANT commit=$COMMIT"
+log "config=$CONFIG out=$OUT variant=$VARIANT device=${DEVICE:-auto} commit=$COMMIT"
 [[ -n "$COUNT" ]] && log "count=$COUNT start=${START:-auto}"
+if [[ -n "$DEVICE" ]]; then CMD+=( --device "$DEVICE" ); fi
 if [[ -n "$COUNT" ]]; then CMD+=( --count "$COUNT" ); fi
 if [[ -n "$START" ]]; then CMD+=( --start "$START" ); fi
 

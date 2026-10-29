@@ -243,7 +243,8 @@ def generate(cfg: dict) -> Path:
     catalog = load_catalog(resolve(cfg["catalog"]))
     log(f"catalog entries={len(catalog)} asset_root={asset_root} variant={cfg.get('variant')}")
 
-    scene_setup(cfg)
+    device = scene_setup(cfg)
+    log(f"device={device}")
     build_pointer_cache()
     font_pool = build_font_pool(asset_root, random.Random(0), int(cfg.get("font_pool", 8)))
     start = int(cfg["start_seed"])

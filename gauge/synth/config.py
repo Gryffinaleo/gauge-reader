@@ -12,11 +12,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 SUPPORTED_VARIANTS = ("main", "decimal")
+SUPPORTED_DEVICES = ("auto", "cpu", "cuda", "optix")
 
 DEFAULTS: dict = {
     "asset_root": "dataset",
     "catalog": "configs/gauge_catalog.json",
     "output": "dataset/synth",
+    "device": "auto",
     "width": 1280,
     "height": 720,
     "samples": 16,
@@ -60,6 +62,7 @@ def load_config(
     count: int | None = None,
     start: int | None = None,
     variant: str | None = None,
+    device: str | None = None,
 ) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     cfg = _deep_merge(DEFAULTS, data)
@@ -71,6 +74,8 @@ def load_config(
         cfg["start_seed"] = int(start)
     if variant is not None:
         cfg["variant"] = variant
+    if device is not None:
+        cfg["device"] = str(device).lower()
     cfg.setdefault("variant", "main")
     _validate(cfg)
     return cfg
@@ -92,6 +97,9 @@ def _validate(cfg: dict) -> None:
         raise ValueError(
             f"unsupported variant {variant!r}; supported: {', '.join(SUPPORTED_VARIANTS)}"
         )
+    device = str(cfg.get("device", "auto")).lower()
+    if device not in SUPPORTED_DEVICES:
+        raise ValueError(f"unsupported device {device!r}; supported: {', '.join(SUPPORTED_DEVICES)}")
     if int(cfg["count"]) <= 0:
         raise ValueError(f"count must be positive, got {cfg['count']}")
     if int(cfg["width"]) <= 0 or int(cfg["height"]) <= 0:

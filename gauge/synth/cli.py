@@ -27,6 +27,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("main", "decimal"),
         help="dataset variant (main | decimal)",
     )
+    parser.add_argument(
+        "--device",
+        default=None,
+        choices=("auto", "cpu", "cuda", "optix"),
+        help="Cycles render device (default: config, usually auto)",
+    )
     parser.add_argument("--git-commit", default=None, help="commit recorded in every annotation")
     return parser
 
@@ -62,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         count=args.count,
         start=args.start,
         variant=args.variant,
+        device=args.device,
     )
     generate(cfg)
     return 0
