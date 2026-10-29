@@ -33,7 +33,7 @@ python -c "import torch; print(torch.version.xpu); print(torch.xpu.is_available(
 # make sure your device has an NVIDIA GPU
 nvidia-smi
 nvcc -V
-pip3 install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+pip install torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu118
 python -c "import torch; print(torch.version.cuda); print(torch.cuda.is_available())"
 ```
 
