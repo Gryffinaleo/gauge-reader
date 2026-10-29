@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from tools.check import verify_weights
+
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TASKS = ("auto", "detect", "obb", "pose", "crnn")
 TASK_MODELS = {
@@ -54,6 +56,9 @@ def add_train_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--pose-weight", type=float, default=None,
                    help="Keypoint loss weight for pose (default: Ultralytics value)")
     p.add_argument("--project", default="outputs/train")
+    p.add_argument("--manifest", default="configs/weights_sha256.json",
+                   help="SHA256 manifest for weight verification")
+    p.add_argument("--no-checksum", action="store_true", help="Skip weight SHA256 verification")
     p.set_defaults(func=cmd_train)
 
 
@@ -264,6 +269,7 @@ def _crnn_train(args: argparse.Namespace) -> None:
 
     net = _crnn_net_class()()
     if args.model:
+        _verify_training_weights([args.model], args)
         net.load_state_dict(torch.load(args.model, map_location="cpu"))
     net.to(device)
     optimizer = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay)
@@ -328,6 +334,27 @@ def _crnn_validate(args: argparse.Namespace) -> None:
           f"val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f}")
 
 
+def _verify_training_weights(names, args: argparse.Namespace) -> None:
+    if args.no_checksum:
+        print("weight checksum skipped (--no-checksum)")
+        return
+    paths = []
+    for name in names:
+        if not name:
+            continue
+        path = Path(name)
+        if path.is_file() or name.startswith("weights/"):
+            paths.append(path)
+    if not paths:
+        return
+    results = verify_weights(paths, args.manifest)
+    for result in results:
+        print(f"checksum {result['status']:9s} {result['path']}")
+    failed = [result for result in results if result["status"] in ("mismatch", "missing")]
+    if failed:
+        raise SystemExit(f"weight checksum failed: {[result['path'] for result in failed]}")
+
+
 def cmd_train(args: argparse.Namespace) -> None:
     if args.task == "crnn":
         _crnn_train(args)
@@ -336,6 +363,7 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     data_yaml = Path(args.data)
     model_name = _resolve_model(args)
+    _verify_training_weights([model_name], args)
     trainer = YoloTrainer(model_name=model_name, device=args.device,
                           task=None if args.task == "auto" else args.task)
     task = trainer.task
