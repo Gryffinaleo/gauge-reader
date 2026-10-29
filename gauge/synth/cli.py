@@ -1,6 +1,7 @@
 """Command-line interface for dataset generation (internal).
 
-Invoked by ``build_dataset.sh`` (repo root) inside the Blender container::
+Invoked by ``build_dataset.sh`` (repo root) inside a Blender container or through
+a locally installed Blender running in headless mode::
 
     blender -b <scene.blend> -noaudio --python-exit-code 1 \
         -P gauge/synth/_blender_entry.py -- --config configs/synth/synth.json --count 200
@@ -48,8 +49,9 @@ def main(argv: list[str] | None = None) -> int:
         import bpy  # noqa: F401
     except ImportError:
         print(
-            "[synth][error] bpy is not available: run inside the Blender container, e.g.\n"
-            "  bash build_dataset.sh --count 8",
+            "[synth][error] bpy is not available: run Blender through build_dataset.sh, e.g.\n"
+            "  bash build_dataset.sh --count 8                    # container (Docker / WSLc)\n"
+            "  bash build_dataset.sh --count 8 --engine blender    # local Blender, headless",
             file=sys.stderr,
         )
         return 2

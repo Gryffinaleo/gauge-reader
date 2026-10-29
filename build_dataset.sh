@@ -2,10 +2,11 @@
 # Build the synthetic gauge dataset — the ONLY supported entry point.
 #
 #   bash build_dataset.sh --count 200
+#   bash build_dataset.sh --count 200 --engine blender     # no container needed
 #
-# It pulls the Blender image if needed, renders inside the container, shows a live
-# progress bar and validates the result. Docker and WSLc are both supported
-# (engine auto-detected; override with --engine docker|wslc).
+# Rendering runs in Blender either inside a container (Docker or WSLc, engine
+# auto-detected) or through a locally installed Blender in background/headless
+# mode. The script shows a live progress bar and validates the result.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +18,7 @@ export MSYS2_ARG_CONV_EXCL='*'
 
 IMAGE="${SYNTH_IMAGE:-docker.m.daocloud.io/linuxserver/blender:4.1.1}"
 ENGINE="${SYNTH_ENGINE:-auto}"
+BLENDER_BIN="${SYNTH_BLENDER:-}"
 CONFIG="configs/synth/synth.json"
 OUT=""
 COUNT=""
@@ -34,13 +36,15 @@ Usage: bash build_dataset.sh [options]
   --out DIR          output directory (default: from config, usually dataset/synth)
   --variant NAME     main (default) or decimal
   --config FILE      generation config (default: configs/synth/synth.json)
-  --engine ENGINE    auto (default), wslc or docker
+  --engine ENGINE    auto (default), wslc, docker or blender (headless, no container)
+  --blender PATH     local Blender executable (implies --engine blender)
   --image IMAGE      Blender image (default: docker.m.daocloud.io/linuxserver/blender:4.1.1)
+                     (container engines only)
   --git-commit SHA   commit recorded in annotations (default: current HEAD)
   --no-validate      skip dataset validation
   -h, --help         show this help
 
-Environment: SYNTH_IMAGE, SYNTH_ENGINE, REPO_WIN (Windows mount path), PYTHON.
+Environment: SYNTH_IMAGE, SYNTH_ENGINE, SYNTH_BLENDER, REPO_WIN, PYTHON.
 
 Only images, annotations, manifest, progress, stats, render.log and the validation
 report are written; images are gitignored.
@@ -55,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --variant) VARIANT="$2"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
     --engine) ENGINE="$2"; shift 2 ;;
+    --blender) BLENDER_BIN="$2"; shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --git-commit) GIT_COMMIT="$2"; shift 2 ;;
     --no-validate) DO_VALIDATE=0; shift ;;
@@ -105,17 +110,61 @@ find_engine() {
   return 1
 }
 
-if [[ "$ENGINE" == "auto" ]]; then
-  if ENGINE="$(find_engine wslc)"; then
-    :
-  elif ENGINE="$(find_engine docker)"; then
-    :
-  else
-    die "neither 'wslc' nor 'docker' found (PATH + common install dirs). Install one, or pass --engine '/c/Program Files/WSL/wslc'"
-  fi
+# Local Blender for headless rendering: PATH first, then the usual install dirs.
+# Blender >= 4.1 is expected (same as the container image).
+find_blender() {
+  local name candidate
+  for name in blender blender.exe; do
+    command -v "$name" >/dev/null 2>&1 && { printf '%s' "$(command -v "$name")"; return 0; }
+  done
+  for candidate in \
+    "/c/Program Files/Blender Foundation"/*/blender.exe \
+    "/mnt/c/Program Files/Blender Foundation"/*/blender.exe \
+    "${LOCALAPPDATA:-/nonexistent}/Programs/Blender Foundation"/*/blender.exe \
+    /usr/bin/blender \
+    /usr/local/bin/blender \
+    /snap/bin/blender \
+    /opt/blender/blender \
+    /Applications/Blender.app/Contents/MacOS/Blender; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+CONTAINER_MODE=1
+if [[ -n "$BLENDER_BIN" ]]; then
+  [[ -x "$BLENDER_BIN" ]] || die "Blender not executable: $BLENDER_BIN"
+  ENGINE="blender"
 else
-  ENGINE="$(find_engine "$ENGINE")" || die "engine '$ENGINE' not found (PATH + common install dirs)"
+  case "$ENGINE" in
+    auto)
+      if ENGINE="$(find_engine wslc)"; then
+        :
+      elif ENGINE="$(find_engine docker)"; then
+        :
+      elif BLENDER_BIN="$(find_blender)"; then
+        ENGINE="blender"
+      else
+        die "no render backend: neither wslc/docker nor a local Blender was found. Install one, or pass --engine '/c/Program Files/WSL/wslc' or --blender /path/to/blender"
+      fi
+      ;;
+    blender)
+      BLENDER_BIN="$(find_blender)" \
+        || die "Blender not found (PATH + common install dirs); pass --blender /path/to/blender or set SYNTH_BLENDER"
+      ENGINE="blender"
+      ;;
+    docker|wslc)
+      ENGINE="$(find_engine "$ENGINE")" || die "engine '$ENGINE' not found (PATH + common install dirs)"
+      ;;
+    *)
+      die "unknown engine: $ENGINE (auto, wslc, docker, blender)"
+      ;;
+  esac
 fi
+[[ "$ENGINE" == "blender" ]] && CONTAINER_MODE=0
 
 PY="$(find_python || true)"
 
@@ -142,7 +191,21 @@ to_work() {
   esac
 }
 
-CONFIG_WORK="$(to_work "$CONFIG")"
+to_native() {
+  # Blender runs as a native process: relative paths pass through, MSYS absolute
+  # paths are converted to the Windows form.
+  local path="$1"
+  case "$path" in
+    /*)
+      if command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$path"
+      else
+        printf '%s' "$path"
+      fi
+      ;;
+    *) printf '%s' "$path" ;;
+  esac
+}
 
 # Default output dir comes from the config so it always matches what the generator writes.
 if [[ -z "$OUT" && -n "$PY" ]]; then
@@ -156,7 +219,6 @@ PY
 )"
 fi
 OUT="${OUT:-dataset/synth}"
-OUT_WORK="$(to_work "$OUT")"
 
 COMMIT="${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
 COMMIT="${COMMIT:-unknown}"
@@ -168,26 +230,38 @@ rm -f "$OUT/progress.json"
 [[ -f "$REPO/references/SyncG/blender_project/fakemeter_oil_new.blend" ]] \
   || die "missing Blender scene: references/SyncG/blender_project/fakemeter_oil_new.blend"
 
-# ------------------------------------------------------------------- container
-if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
-  log "image not found locally, pulling $IMAGE"
-  "$ENGINE" pull "$IMAGE" || die "failed to pull $IMAGE (check the mirror/network)"
+# --------------------------------------------------------------- render backend
+CONTAINER=""
+CMD=()
+if [[ "$CONTAINER_MODE" == 1 ]]; then
+  if ! "$ENGINE" image inspect "$IMAGE" >/dev/null 2>&1; then
+    log "image not found locally, pulling $IMAGE"
+    "$ENGINE" pull "$IMAGE" || die "failed to pull $IMAGE (check the mirror/network)"
+  fi
+  log "engine=$ENGINE image=$IMAGE"
+  CONTAINER="synth-render-$$"
+  CONFIG_WORK="$(to_work "$CONFIG")"
+  OUT_WORK="$(to_work "$OUT")"
+  CMD=( "$ENGINE" run --rm --name "$CONTAINER" -v "${MOUNT}:/work"
+        --entrypoint /usr/bin/blender "$IMAGE"
+        -b /work/references/SyncG/blender_project/fakemeter_oil_new.blend
+        -noaudio --python-exit-code 1
+        -P /work/gauge/synth/_blender_entry.py --
+        --config "$CONFIG_WORK" --out "$OUT_WORK" --variant "$VARIANT"
+        --git-commit "$COMMIT" )
+else
+  log "engine=blender (headless) blender=$BLENDER_BIN"
+  CMD=( "$BLENDER_BIN"
+        -b references/SyncG/blender_project/fakemeter_oil_new.blend
+        -noaudio --python-exit-code 1
+        -P gauge/synth/_blender_entry.py --
+        --config "$(to_native "$CONFIG")" --out "$(to_native "$OUT")" --variant "$VARIANT"
+        --git-commit "$COMMIT" )
 fi
-
-log "engine=$ENGINE image=$IMAGE"
 log "config=$CONFIG out=$OUT variant=$VARIANT commit=$COMMIT"
 [[ -n "$COUNT" ]] && log "count=$COUNT start=${START:-auto}"
-
-CONTAINER="synth-render-$$"
-RUN_ARGS=( run --rm --name "$CONTAINER" -v "${MOUNT}:/work"
-           --entrypoint /usr/bin/blender "$IMAGE"
-           -b /work/references/SyncG/blender_project/fakemeter_oil_new.blend
-           -noaudio --python-exit-code 1
-           -P /work/gauge/synth/_blender_entry.py --
-           --config "$CONFIG_WORK" --out "$OUT_WORK" --variant "$VARIANT"
-           --git-commit "$COMMIT" )
-if [[ -n "$COUNT" ]]; then RUN_ARGS+=( --count "$COUNT" ); fi
-if [[ -n "$START" ]]; then RUN_ARGS+=( --start "$START" ); fi
+if [[ -n "$COUNT" ]]; then CMD+=( --count "$COUNT" ); fi
+if [[ -n "$START" ]]; then CMD+=( --start "$START" ); fi
 
 LAST_LINE=""
 draw_progress() {
@@ -220,19 +294,22 @@ PY
 
 cleanup() {
   [[ -n "${RENDER_PID:-}" ]] && kill "$RENDER_PID" 2>/dev/null || true
-  "$ENGINE" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  if [[ -n "${CONTAINER:-}" ]]; then
+    "$ENGINE" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup INT TERM
 
 log "rendering ... (log: $LOG_FILE)"
-"$ENGINE" "${RUN_ARGS[@]}" >"$LOG_FILE" 2>&1 &
+"${CMD[@]}" >"$LOG_FILE" 2>&1 &
 RENDER_PID=$!
 
 while kill -0 "$RENDER_PID" 2>/dev/null; do
   draw_progress "$OUT/progress.json"
   sleep 1
 done
-wait "$RENDER_PID"; RC=$?
+RC=0
+wait "$RENDER_PID" || RC=$?
 RENDER_PID=""
 trap - INT TERM
 
