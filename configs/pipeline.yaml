@@ -22,14 +22,18 @@ stages:
   pointer:           # S2: obb_axis | polar_projection
     method: obb_axis
 
-  scale:             # S3: polar ring unwrap + CRNN
+  scale:             # S3: text box detection + CRNN recognition
     engine: crnn            # crnn | none
+    detector: yolo          # yolo (text detector) | polar (ring unwrap)
     weights: weights/crnn_scale/best.pt
+    text_weights: weights/text_yolo26/best.pt
+    text_conf: 0.25
+    text_imgsz: 640
     input_height: 32
     input_width: 128
     min_conf: 0.6
-    ring_in: 0.60
-    ring_out: 0.82
+    ring_in: 0.60           # polar detector only
+    ring_out: 0.82          # polar detector only
 
   calibration:       # S4
     scale_source: auto      # auto | crnn | registry

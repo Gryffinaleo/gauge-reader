@@ -32,7 +32,11 @@ DEFAULTS: dict = {
         "pointer": {"method": "obb_axis"},
         "scale": {
             "engine": "crnn",
+            "detector": "yolo",
             "weights": "weights/crnn_scale/best.pt",
+            "text_weights": "weights/text_yolo26/best.pt",
+            "text_conf": 0.25,
+            "text_imgsz": 640,
             "input_height": 32,
             "input_width": 128,
             "min_conf": 0.6,

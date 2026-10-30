@@ -1,4 +1,4 @@
-"""S3 scale digits: polar ring unwrap plus CRNN recognition."""
+"""S3 scale digits: text box detection plus CRNN recognition."""
 from __future__ import annotations
 
 import logging
@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from gauge.config import pick_entry, registry_marks
-from gauge.core.polar import angle_diff_deg, unwrap_ring
+from gauge.core.polar import angle_diff_deg, atan2_math, normalize_deg, unwrap_ring
 from gauge.core.types import SOURCE_CRNN, SOURCE_REGISTRY, ScaleMark
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,8 @@ _TRANS = str.maketrans({
 _RECOGNIZER: "CrnnRecognizer | None" = None
 _RECOGNIZER_KEY: tuple | None = None
 _NET_CLASS = None
+_TEXT_MODEL = None
+_TEXT_MODEL_KEY: tuple | None = None
 
 def _crnn_net_class():
     global _NET_CLASS
@@ -128,6 +130,23 @@ def _get_recognizer(cfg) -> CrnnRecognizer:
         _RECOGNIZER_KEY = key
     return _RECOGNIZER
 
+def _get_text_model(cfg):
+    global _TEXT_MODEL, _TEXT_MODEL_KEY
+    from ultralytics import YOLO
+
+    weights = _resolve(cfg.get("stages.scale.text_weights"))
+    key = (weights, cfg.get("device"))
+    if _TEXT_MODEL is None or _TEXT_MODEL_KEY != key:
+        _TEXT_MODEL = YOLO(str(weights))
+        _TEXT_MODEL_KEY = key
+    return _TEXT_MODEL
+
+def _required_weights(cfg) -> list[Path]:
+    weights = [_resolve(cfg.get("stages.scale.weights"))]
+    if cfg.get("stages.scale.detector", "yolo") == "yolo":
+        weights.append(_resolve(cfg.get("stages.scale.text_weights")))
+    return weights
+
 def find_label_regions(strip: np.ndarray) -> list[tuple[int, int, int, int]]:
     h, w = strip.shape[:2]
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, h // 3), 3))
@@ -165,8 +184,7 @@ def _pairing_tol(geometry) -> float:
         return max(5.0, min(gaps) / 2)
     return 8.0
 
-def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
-    recognizer = _get_recognizer(cfg)
+def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], list[float]]:
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     n_cols = 720
     strip = unwrap_ring(
@@ -181,6 +199,38 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
         theta = ((x + bw / 2.0) % n_cols) / n_cols * 360.0
         patches.append(_label_patch(doubled, x + n_cols, y, bw, bh, theta))
         angles.append(theta)
+    return patches, angles
+
+def _yolo_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], list[float]]:
+    model = _get_text_model(cfg)
+    results = model.predict(
+        crop, device=cfg.get("device"),
+        conf=float(cfg.get("stages.scale.text_conf")),
+        imgsz=int(cfg.get("stages.scale.text_imgsz")),
+        verbose=False,
+    )
+    boxes = results[0].boxes
+    if boxes is None:
+        return [], []
+    height, width = crop.shape[:2]
+    cx, cy = geometry.center
+    patches, angles = [], []
+    for (x1, y1, x2, y2), _conf in zip(boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy()):
+        pad = max(1.0, (y2 - y1) * 0.12)
+        tx1, ty1 = int(max(0, x1 - pad)), int(max(0, y1 - pad))
+        tx2, ty2 = int(min(width, x2 + pad)), int(min(height, y2 + pad))
+        if tx2 - tx1 < 3 or ty2 - ty1 < 3:
+            continue
+        patches.append(crop[ty1:ty2, tx1:tx2].copy())
+        angles.append(normalize_deg(atan2_math((y1 + y2) / 2.0 - cy, (x1 + x2) / 2.0 - cx)))
+    return patches, angles
+
+def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
+    recognizer = _get_recognizer(cfg)
+    if cfg.get("stages.scale.detector", "yolo") == "yolo":
+        patches, angles = _yolo_patches(crop, geometry, cfg)
+    else:
+        patches, angles = _polar_patches(crop, geometry, cfg)
     if not patches:
         return []
 
@@ -217,11 +267,11 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[S
     source = "none"
 
     if engine == SOURCE_CRNN and mode in ("auto", SOURCE_CRNN):
-        weights = _resolve(cfg.get("stages.scale.weights"))
-        if not weights.is_file():
+        missing = [path for path in _required_weights(cfg) if not path.is_file()]
+        if missing:
             if mode == SOURCE_CRNN:
-                raise FileNotFoundError(f"刻度识别权重不存在：{weights}")
-            logger.info("CRNN 权重缺失，刻度数字改由表型参数表直读：%s", weights)
+                raise FileNotFoundError(f"刻度识别权重不存在：{missing[0]}")
+            logger.info("刻度识别权重缺失，刻度数字改由表型参数表直读：%s", missing[0])
         else:
             marks = _recognize_scale_marks(crop, geometry, cfg)
             if marks:
