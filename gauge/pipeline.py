@@ -65,21 +65,21 @@ class GaugeReadingPipeline:
         reading.geometry = geo
         if geo is None:
             reading.rejected = True
-            reading.reason = "表盘几何定位失败"
+            reading.reason = "Failed to compute geometry"
             return reading
 
         pose = pointer.run_pointer(crop, obb_boxes, geo, self.cfg)
         reading.pointer = pose
         if pose is None:
             reading.rejected = True
-            reading.reason = "指针定位失败"
+            reading.reason = "Failed to locate pointer"
             return reading
 
         marks, source = scale.run_scale_labels(crop, geo, self.cfg, self.registry)
         reading.scale_marks = marks
         if not marks:
             reading.rejected = True
-            reading.reason = "未识别到刻度"
+            reading.reason = "Failed to recognize scale marks"
             return reading
 
         cal, value, reason = calibration.run_calibration(pose, marks, self.cfg)

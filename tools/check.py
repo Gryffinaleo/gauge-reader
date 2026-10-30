@@ -8,16 +8,15 @@ from pathlib import Path
 
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("check-env", help="探测推理设备与 ultralytics 的 cuda 引用")
-    p.add_argument("--search-cuda", action="store_true",
-                   help="Scan ultralytics package for torch.cuda references")
+    p = sub.add_parser("check-env", help="check environment and dependencies")
+    p.add_argument("--search-cuda", action="store_true", help="Scan ultralytics package for torch.cuda references")
     p.set_defaults(func=cmd_check_env)
 
     add_verify_parser(sub)
 
 
 def add_verify_parser(sub: argparse._SubParsersAction) -> None:
-    r = sub.add_parser("verify", help="计算权重 SHA256；给出期望值时进行校验")
+    r = sub.add_parser("verify", help="calculate weight SHA256 checksum")
     r.add_argument("path", help="weight file path (absolute or relative)")
     r.add_argument("sha256", nargs="?", help="expected SHA256 hex digest")
     r.set_defaults(func=cmd_verify)
@@ -31,7 +30,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
     if not args.sha256:
         print(f"path:   {path.resolve()}")
         print(f"sha256: {actual}")
-        print(f"复制上面的 SHA256，重新执行以校验：\n  python main.py verify {args.path} {actual}")
+        print(f"copy the above SHA256, then re-run to verify:\n  python main.py verify {args.path} {actual}")
         return
     expected = args.sha256.strip().lower()
     if expected.startswith("sha256:"):
@@ -81,11 +80,7 @@ def cmd_check_env(args: argparse.Namespace) -> None:
     _probe_devices()
     if not args.search_cuda:
         return
-    ultralytics_dir = next(
-        (os.path.join(p, "ultralytics") for p in site.getsitepackages()
-         if os.path.isdir(os.path.join(p, "ultralytics"))),
-        None,
-    )
+    ultralytics_dir = next((os.path.join(p, "ultralytics") for p in site.getsitepackages()if os.path.isdir(os.path.join(p, "ultralytics"))), None)
     if ultralytics_dir is None:
         print("ultralytics package not found in site-packages")
         return

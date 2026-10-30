@@ -14,11 +14,11 @@ from gauge.core.types import (
 def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg) -> tuple[Calibration | None, float | None, str]:
     pairs = sorted((m for m in marks if m.value is not None), key=lambda m: m.value)
     if not pairs:
-        return None, None, "无可用刻度读数"
+        return None, None, "no valid scale marks"
 
     use_registry = any(m.source == SOURCE_REGISTRY for m in pairs)
     if not use_registry and len(pairs) < int(cfg.get("stages.calibration.min_pairs")):
-        return None, None, f"刻度配对不足（{len(pairs)} < min_pairs）"
+        return None, None, f"no valid scale mark pairs (found {len(pairs)}, need at least {cfg.get('stages.calibration.min_pairs')})"
 
     values = np.array([m.value for m in pairs], dtype=float)
     if all(m.s_coord is not None for m in pairs):
@@ -47,9 +47,9 @@ def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg) -> tuple[Cal
             if best_inliers is None or inliers.sum() > best_inliers.sum():
                 best_inliers = inliers
         if best_inliers is None:
-            return None, None, "标定拟合失败"
+            return None, None, "calibration fitting failed"
         if best_inliers.sum() < 3:
-            return None, None, "有效刻度不足（内点少于 3 个）"
+            return None, None, "insufficient valid scale marks (less than 3 inliers)"
         idx = np.where(best_inliers)[0]
     else:
         idx = np.arange(n)
@@ -59,29 +59,29 @@ def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg) -> tuple[Cal
     span_in = float(s_arr[idx].max() - s_arr[idx].min())
     min_ratio = float(cfg.get("stages.calibration.min_span_ratio"))
     if span_in < min_ratio * span_all:
-        return None, None, f"内点覆盖不足（内点扫程占比 {span_in / span_all:.0%} < {min_ratio:.0%}）"
+        return None, None, f"insufficient inlier coverage (inlier span ratio {span_in / span_all:.0%} < {min_ratio:.0%})"
 
     if len(idx) >= 3:
         v_sorted = values[idx]
         diffs = np.diff(v_sorted)
         step = float(np.median(diffs))
         if step <= tol_v:
-            return None, None, "刻度步长异常"
+            return None, None, "insufficient scale mark spacing"
         frac = (v_sorted - v_sorted[0]) / step
         if np.any(np.abs(frac - np.round(frac)) * step > tol_v * 2):
-            return None, None, "刻度序列非等差（疑似非线性刻度或刻度误配）"
+            return None, None, "non-uniform scale marks (suspected non-linear scale or misaligned marks)"
 
     return _finalize(cal, pose, pairs[0], s_arr, tol_v, cfg)
 
 def _finalize(cal, pose, ref_mark: ScaleMark, s_arr, tol_v, cfg):
     if cal.max_residual > tol_v:
-        return cal, None, f"标定残差超限（{cal.max_residual:.4g} > {tol_v:.4g}）"
+        return cal, None, f"calibration residual exceeds threshold ({cal.max_residual:.4g} > {tol_v:.4g})"
     s_min, s_max = float(s_arr.min()), float(s_arr.max())
     value = _read_value(cal, pose, ref_mark, s_min, s_max)
     margin = float(cfg.get("stages.calibration.pointer_margin_span")) * max(s_max - s_min, 1e-9)
     s_p = (value - cal.b) / cal.a if abs(cal.a) > 1e-12 else s_min
     if s_p < s_min - margin or s_p > s_max + margin:
-        return cal, None, "指针超出标定范围"
+        return cal, None, "pointer out of calibration range"
     return cal, value, ""
 
 def _unwrap(angles: list[float]) -> list[float]:

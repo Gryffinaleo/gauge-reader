@@ -77,9 +77,7 @@ class DialDetector:
         return dets
 
     def run_obb(self, crop: np.ndarray) -> list[ObbBox]:
-        results = self.obb.predict(
-            crop, device=self.device, conf=self.obb_conf, imgsz=self.obb_imgsz, verbose=False
-        )
+        results = self.obb.predict(crop, device=self.device, conf=self.obb_conf, imgsz=self.obb_imgsz, verbose=False)
         r = results[0]
         boxes: list[ObbBox] = []
         if r.obb is None:
@@ -93,8 +91,7 @@ class DialDetector:
 
 class YoloTrainer:
 
-    def __init__(self, model_name: str = "weights/yolo26n.pt", device: str = "cpu",
-                 task: str | None = None):
+    def __init__(self, model_name: str = "weights/yolo26n.pt", device: str = "cpu", task: str | None = None):
         from ultralytics import YOLO
 
         self.model = YOLO(str(model_name))
@@ -103,8 +100,7 @@ class YoloTrainer:
         if task and task != self.task:
             raise ValueError(f"model task '{self.task}' does not match requested task '{task}'")
 
-    def train(self, data_yaml, epochs=50, batch_size=8, imgsz=640, amp=True, plots=True,
-              project="outputs/train", name="exp", **kwargs):
+    def train(self, data_yaml, epochs=50, batch_size=8, imgsz=640, amp=True, plots=True, project="outputs/train", name="exp", **kwargs):
         return self.model.train(
             data=str(data_yaml),
             epochs=epochs,

@@ -1,4 +1,3 @@
-"""S3 scale digits: text box detection plus CRNN recognition."""
 from __future__ import annotations
 
 import logging
@@ -65,8 +64,7 @@ def _crnn_net_class():
 
 class CrnnRecognizer:
 
-    def __init__(self, weights: str | Path, device: str = "cpu",
-                 input_height: int = 32, input_width: int = 128):
+    def __init__(self, weights: str | Path, device: str = "cpu", input_height: int = 32, input_width: int = 128):
         self.weights = Path(weights)
         self.device = device
         self.input_height = int(input_height)
@@ -108,8 +106,7 @@ class CrnnRecognizer:
 
     def _preprocess(self, patch: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
-        resized = cv2.resize(gray, (self.input_width, self.input_height),
-                             interpolation=cv2.INTER_LINEAR)
+        resized = cv2.resize(gray, (self.input_width, self.input_height), interpolation=cv2.INTER_LINEAR)
         return (resized.astype(np.float32) / 255.0 - 0.5) / 0.5
 
 def _resolve(path: str | Path) -> Path:
@@ -164,14 +161,11 @@ def find_label_regions(strip: np.ndarray) -> list[tuple[int, int, int, int]]:
             regions.append((x, y, bw, bh))
     return regions
 
-def _label_patch(doubled_strip: np.ndarray, x: int, y: int, w: int, h: int,
-                 theta_deg: float) -> np.ndarray:
+def _label_patch(doubled_strip: np.ndarray, x: int, y: int, w: int, h: int, theta_deg: float) -> np.ndarray:
     pad = h // 2 + 4
     patch = doubled_strip[max(0, y - pad):y + h + pad, max(0, x - pad):x + w + pad]
-    rot = cv2.getRotationMatrix2D((patch.shape[1] / 2.0, patch.shape[0] / 2.0),
-                                  90.0 - theta_deg, 1.0)
-    return cv2.warpAffine(patch, rot, (patch.shape[1], patch.shape[0]),
-                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    rot = cv2.getRotationMatrix2D((patch.shape[1] / 2.0, patch.shape[0] / 2.0), 90.0 - theta_deg, 1.0)
+    return cv2.warpAffine(patch, rot, (patch.shape[1], patch.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 def _normalize_text(text: str) -> str:
     return text.translate(_TRANS)
@@ -243,8 +237,7 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
             continue
         if abs(float(text)) > _MAX_VALUE:
             continue
-        marks.append(ScaleMark(angle_deg=theta, value=float(text), text=text,
-                               source=SOURCE_CRNN, conf=conf))
+        marks.append(ScaleMark(angle_deg=theta, value=float(text), text=text, source=SOURCE_CRNN, conf=conf))
 
     marks.sort(key=lambda m: (-m.conf, m.angle_deg))
     kept: list[ScaleMark] = []
@@ -270,8 +263,8 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[S
         missing = [path for path in _required_weights(cfg) if not path.is_file()]
         if missing:
             if mode == SOURCE_CRNN:
-                raise FileNotFoundError(f"刻度识别权重不存在：{missing[0]}")
-            logger.info("刻度识别权重缺失，刻度数字改由表型参数表直读：%s", missing[0])
+                raise FileNotFoundError(f"Weight not found：{missing[0]}")
+            logger.info("Weight not found, changed to reference values: %s", missing[0])
         else:
             marks = _recognize_scale_marks(crop, geometry, cfg)
             if marks:

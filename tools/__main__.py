@@ -1,4 +1,3 @@
-"""CLI entry point: python -m tools <command>."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +5,7 @@ import argparse
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m tools",
-        description="gauge-reader 命令行工具集",
+        description="gauge-reader CLI",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

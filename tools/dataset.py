@@ -44,7 +44,7 @@ NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("download", help="从 ModelScope 下载实拍数据集")
+    p = sub.add_parser("download", help="Download dataset from ModelScope")
     p.add_argument("--repo", default="ShanghaiSnake/gauge_reader_dataset", help="ModelScope dataset id")
     p.add_argument("--out", default="data", help="Download output directory")
     p.add_argument("--token", default=None, help="ModelScope token")
@@ -61,11 +61,10 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
-    s = sub.add_parser("export-labels", help="导出合成数据集为 YOLO / CRNN 训练标签")
-    s.add_argument("--source", default="dataset/synth", help="生成数据集目录")
-    s.add_argument("--out", default="all",
-                   help="逗号分隔：detect,pose,obb,text,crnn 或 all")
-    s.add_argument("--limit", type=int, default=None, help="只导出前 N 个场景（调试用）")
+    s = sub.add_parser("export-labels", help="Export synthetic dataset as YOLO / CRNN training labels")
+    s.add_argument("--source", default="dataset/synth", help="Generated dataset directory")
+    s.add_argument("--out", default="all", help="Comma-separated: detect,pose,obb,text,crnn or all")
+    s.add_argument("--limit", type=int, default=None, help="Only export first N scenes (for debugging)")
     s.add_argument("--crnn-height", type=int, default=32)
     s.add_argument("--crnn-width", type=int, default=128)
     s.set_defaults(func=cmd_export_labels)
@@ -74,8 +73,7 @@ def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
 def cmd_download(args: argparse.Namespace) -> None:
     token = args.token or os.environ.get("MODELSCOPE_TOKEN")
     if not token:
-        print("Warning: MODELSCOPE_TOKEN is not set, will attempt anonymous download "
-              "(private datasets will fail).")
+        print("Warning: MODELSCOPE_TOKEN is not set, will attempt anonymous download.")
     from modelscope import snapshot_download
     from modelscope.hub.api import HubApi
 
@@ -166,8 +164,7 @@ def _prepare_task(task: str, img_dir: Path, out_root: Path, val_ratio: float, se
         f"names: {names}\n",
         encoding="utf-8",
     )
-    print(f"{task}: {{'train': {len(splits['train'])}, 'val': {len(splits['val'])}}} "
-          f"classes={names} -> {yaml_path}")
+    print(f"{task}: {{'train': {len(splits['train'])}, 'val': {len(splits['val'])}}} classes={names} -> {yaml_path}")
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
@@ -248,8 +245,7 @@ def _obb_lines(annotation: dict) -> list[str]:
             lines.append(_yolo_obb(pointer["obb8"], img_w, img_h, 2))
         cx, cy = gauge["dial_center"]
         radius = max(4.0, gauge["dial_radius"] * 0.05)
-        center_box = [cx - radius, cy - radius, cx + radius, cy - radius,
-                      cx + radius, cy + radius, cx - radius, cy + radius]
+        center_box = [cx - radius, cy - radius, cx + radius, cy - radius, cx + radius, cy + radius, cx - radius, cy + radius]
         lines.append(_yolo_obb(center_box, img_w, img_h, 1))
     return lines
 
@@ -376,8 +372,7 @@ def _selected_formats(spec: str) -> list[str]:
         return list(EXPORT_FORMATS)
     unknown = requested - set(EXPORT_FORMATS)
     if unknown:
-        raise SystemExit(f"unknown formats: {sorted(unknown)}; "
-                         f"choose from {', '.join(EXPORT_FORMATS)} or all")
+        raise SystemExit(f"unknown formats: {sorted(unknown)}; choose from {', '.join(EXPORT_FORMATS)} or all")
     return [fmt for fmt in EXPORT_FORMATS if fmt in requested]
 
 

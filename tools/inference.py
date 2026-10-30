@@ -12,15 +12,13 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def add_infer_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("infer", help="对单图或目录批量读数")
+    p = sub.add_parser("infer", help="achieve gauge value from images")
     p.add_argument("--input", required=True, help="File or directory of images to process")
     p.add_argument("--config", default=None, help="Pipeline configuration (default: configs/pipeline.yaml)")
     p.add_argument("--output", default=None, help="Output directory (default: outputs/run)")
     p.add_argument("--viz", action="store_true", help="Save visualization images for each dial")
-    p.add_argument("--crop-mode", action="store_true",
-                   help="Input is already cropped dial image: skip S0 full-image detection")
-    p.add_argument("--max-images", type=int, default=None,
-                   help="Maximum number of images to process in directory mode")
+    p.add_argument("--crop-mode", action="store_true", help="Input is already cropped dial image: skip S0 full-image detection")
+    p.add_argument("--max-images", type=int, default=None, help="Maximum number of images to process in directory mode")
     p.set_defaults(func=cmd_infer)
 
 
@@ -73,8 +71,7 @@ def cmd_infer(args: argparse.Namespace) -> None:
         t_img = time.perf_counter()
         readings = [pipeline.read_crop(img)] if args.crop_mode else pipeline.read_image(img)
         if i % 10 == 0 or i == len(images) - 1:
-            print(f"[{i + 1}/{len(images)}] {img_path.name} "
-                  f"{time.perf_counter() - t_img:.2f}s", flush=True)
+            print(f"[{i + 1}/{len(images)}] {img_path.name} {time.perf_counter() - t_img:.2f}s", flush=True)
         for idx, r in enumerate(readings):
             rows.append(reading_row(img_path.name, idx, r))
             details.append({
@@ -91,8 +88,7 @@ def cmd_infer(args: argparse.Namespace) -> None:
                     "angle_deg": r.pointer.angle_deg, "method": r.pointer.method,
                 },
                 "scale_marks": [
-                    {"angle_deg": m.angle_deg, "value": m.value, "text": m.text,
-                     "source": m.source, "conf": m.conf}
+                    {"angle_deg": m.angle_deg, "value": m.value, "text": m.text, "source": m.source, "conf": m.conf}
                     for m in r.scale_marks
                 ],
                 "calibration": None if r.calibration is None else {
@@ -113,10 +109,7 @@ def cmd_infer(args: argparse.Namespace) -> None:
         for r in rows:
             f.write(",".join("" if r[c] is None else str(r[c]) for c in cols) + "\n")
     (out_dir / "results.json").write_text(
-        json.dumps({"rows": rows, "details": details, "elapsed_s": round(elapsed, 2)},
-                   ensure_ascii=False, indent=1), encoding="utf-8")
+        json.dumps({"rows": rows, "details": details, "elapsed_s": round(elapsed, 2)}, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    print(f"Processing {len(images)} images ({len(rows)} dials), succeeded {n_ok}, "
-          f"failure rate {1 - n_ok / len(rows) if rows else 0:.1%}, elapsed {elapsed:.1f}s")
+    print(f"Processing {len(images)} images ({len(rows)} dials), succeeded {n_ok}, failure rate {1 - n_ok / len(rows) if rows else 0:.1%}, elapsed {elapsed:.1f}s")
     print(f"Results: {out_dir / 'readings.csv'} and {out_dir / 'results.json'}")
-

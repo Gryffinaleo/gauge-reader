@@ -24,22 +24,18 @@ def draw_geometry(img: np.ndarray, geo: DialGeometry | None, color=(0, 200, 0)) 
     return out
 
 
-def draw_pointer(img: np.ndarray, pose: PointerPose | None, geo: DialGeometry | None,
-                 color=(0, 0, 255)) -> np.ndarray:
+def draw_pointer(img: np.ndarray, pose: PointerPose | None, geo: DialGeometry | None, color=(0, 0, 255)) -> np.ndarray:
     out = img.copy()
     if pose is None:
         return out
     if pose.tip is not None and pose.tail is not None:
-        cv2.line(out, (int(pose.tail[0]), int(pose.tail[1])),
-                 (int(pose.tip[0]), int(pose.tip[1])), color, 2)
+        cv2.line(out, (int(pose.tail[0]), int(pose.tail[1])), (int(pose.tip[0]), int(pose.tip[1])), color, 2)
     elif geo is not None:
-        cv2.line(out, _pt(geo.center, pose.angle_deg, geo.radius * 0.15),
-                 _pt(geo.center, pose.angle_deg, geo.radius * 0.95), color, 2)
+        cv2.line(out, _pt(geo.center, pose.angle_deg, geo.radius * 0.15), _pt(geo.center, pose.angle_deg, geo.radius * 0.95), color, 2)
     return out
 
 
-def draw_scale_marks(img: np.ndarray, marks: list[ScaleMark], color=(255, 120, 0),
-                     center: tuple | None = None) -> np.ndarray:
+def draw_scale_marks(img: np.ndarray, marks: list[ScaleMark], color=(255, 120, 0), center: tuple | None = None) -> np.ndarray:
     out = img.copy()
     if center is None:
         center = (img.shape[1] / 2, img.shape[0] / 2)
@@ -94,8 +90,7 @@ def render_image_result(image: np.ndarray, readings: list[DialReading]) -> np.nd
                 if m.text is None:
                     continue
                 pos = _pt(c_full, m.angle_deg, geo.radius * 0.55)
-                cv2.putText(out, m.text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.45,
-                            (255, 120, 0), 1, cv2.LINE_AA)
+                cv2.putText(out, m.text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 120, 0), 1, cv2.LINE_AA)
 
         if r.ok:
             label = f"#{i} {r.value:.3f} {r.unit or ''}"

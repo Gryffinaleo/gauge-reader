@@ -95,10 +95,8 @@ def registry_marks(entry: dict) -> list[ScaleMark]:
     vmin = float(entry["value_min"])
     vmax = float(entry["value_max"])
     return [
-        ScaleMark(angle_deg=start % 360.0, value=vmin, text=str(vmin),
-                  source=SOURCE_REGISTRY, s_coord=0.0),
-        ScaleMark(angle_deg=(start - sweep) % 360.0, value=vmax, text=str(vmax),
-                  source=SOURCE_REGISTRY, s_coord=-sweep),
+        ScaleMark(angle_deg=start % 360.0, value=vmin, text=str(vmin), source=SOURCE_REGISTRY, s_coord=0.0),
+        ScaleMark(angle_deg=(start - sweep) % 360.0, value=vmax, text=str(vmax), source=SOURCE_REGISTRY, s_coord=-sweep),
     ]
 
 def pick_entry(registry: dict, cfg) -> dict | None:

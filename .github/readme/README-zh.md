@@ -14,13 +14,11 @@
   <strong>🇨🇳</strong>
 </p>
 
-## 背景
-
-`gauge-reader` 是一个多阶段指针式压力表智能读数系统，项目同时提供合成数据生成器、YOLO / CRNN 训练入口和 PySide6 图形界面。
+`gauge-reader`是一个多阶段指针式压力表智能读数系统，项目同时可实现表盘合成数据生成、模型训练、模型本地推理和基于PySide6的图形界面。
 
 ## 环境构建
 
-推荐采用miniconda进行虚拟环境构建，构建后建议验证环境是否能正常识别XPU/GPU设备：
+推荐采用miniconda进行虚拟环境构建：
 
 ```bash
 wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
@@ -28,12 +26,16 @@ bash Miniconda3-latest-Linux-x86_64.sh
 conda create -n gauge-reader python=3.10
 # if using Intel XPU
 pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu
+# make share your Intel XPU available
 python -c "import torch; print(torch.version.xpu); print(torch.xpu.is_available())"
-# if using NVIDIA CUDA
-# make share your device has an NVIDIA GPU
+
+# if using NVIDIA GPU
+# 1. check whether cuda is installed
 nvidia-smi
 nvcc -V
-pip install torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu118
+# 2. install pytorch which matchs your actual cuda version
+pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/<your-cuda-version>
+# 3. make share your NVIDIA GPU available
 python -c "import torch; print(torch.version.cuda); print(torch.cuda.is_available())"
 ```
 
@@ -47,7 +49,7 @@ pip install -r requirements.txt
 
 ### 1. 校验模型权重
 
-训练前需要校验权重文件的 SHA256。
+训练前需要校验权重文件的SHA256。
 
 ```bash
 python main.py verify weights/yolo26n.pt <sha256 from hugging face>
@@ -55,15 +57,15 @@ python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 
 ### 2. 获取数据
 
-- 若采用实拍数据，则该数据集来自 ModelScope，需要手动在环境变量中提供 ModelScope token：
+- 若采用实拍数据，则该数据集来自ModelScope，需要手动在环境变量中提供ModelScope token：
 
 ```bash
-export MODELSCOPE_TOKEN=<token-by-modelscope>
+export MODELSCOPE_TOKEN=<your-modelscope-token>
 python -m tools download --out data
 python -m tools prepare
 ```
 
-- 合成数据集由 `gauge/synth/` 生成，可通过 `build_dataset.sh`构建，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点、OBB等标签信息：
+- 合成数据集可通过`build_dataset.sh`构建，默认保存在`gauge/synth/`中，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点、OBB等标签信息：
 
 ```bash
 # pull blender container from docker
@@ -105,10 +107,10 @@ python main.py export-labels --out crnn                  # 单独导出，如CRN
 
 ```bash
 # detect
-python main.py train --task detect --model weights/yolo26n.pt --data dataset/export/detect.yaml --name detect --device xpu
+python main.py train --task detect --model weights/yolo26n.pt --data dataset/export/detect.yaml --name detect --device cuda
 
 # yolo-pose
-python main.py train --task pose --model yolo26n-pose.pt --data dataset/export/pose.yaml --name pose --device xpu
+python main.py train --task pose --model yolo26n-pose.pt --data dataset/export/pose.yaml --name pose --device cpu
 
 # yolo-obb
 python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/export/obb.yaml --name obb --device xpu
@@ -117,7 +119,7 @@ python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/ex
 python main.py train --task crnn --data dataset/export/crnn --device xpu --epochs 20 --batch 128
 
 # validate yolo
-python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/export/pose.yaml --device xpu
+python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/export/pose.yaml --device cpu
 # validate crnn
 python main.py val --task crnn --data dataset/export/crnn --weights weights/crnn_scale/best.pt --device xpu
 ```
@@ -134,8 +136,13 @@ python -m tools infer --config configs/pipeline_classical.yaml --input data/full
 
 ### 6. 权重导出
 
+导出的权重支持openvino、onnx等格式：
+
 ```bash
+# export to openvino
 python main.py export-weight --weights outputs/train/detect/weights/best.pt --format openvino
+# export to onnx
+python main.py export-weight --weights outputs/train/detect/weights/best.pt --format onnx
 ```
 
 ### 7. 图形界面
@@ -146,9 +153,10 @@ python gui/GUI.py
 
 ## 关联项目
 
-- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)：目标检测、OBB 与 pose 训练框架。
-- [Blender](https://www.blender.org/)：合成数据渲染依赖。
-- [ModelScope 数据集](https://modelscope.cn/datasets/ShanghaiSnake/gauge_reader_dataset)：实拍数据来源。
+- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)
+- [Blender](https://www.blender.org/)
+- [ModelScope](https://modelscope.cn/datasets/ShanghaiSnake/gauge_reader_dataset)
+- [SyncG](https://github.com/SKYWOWDYH/SyncG)
 
 ## 贡献
 

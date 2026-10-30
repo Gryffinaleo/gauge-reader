@@ -24,12 +24,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("train", help="Train YOLO detect/OBB/pose or the CRNN reader")
-    p.add_argument("--task", choices=TASKS, default="auto",
-                   help="auto/detect/obb/pose use YOLO; crnn trains the scale reader")
-    p.add_argument("--data", "--yaml", dest="data", required=True,
-                   help="YOLO dataset yaml, or CRNN strip directory (labels/{train,val}.txt)")
-    p.add_argument("--model", default=None,
-                   help="YOLO base weights or CRNN checkpoint to resume from")
+    p.add_argument("--task", choices=TASKS, default="auto", help="auto/detect/obb/pose use YOLO; crnn trains the scale reader")
+    p.add_argument("--data", "--yaml", dest="data", required=True, help="YOLO dataset yaml, or CRNN strip directory (labels/{train,val}.txt)")
+    p.add_argument("--model", default=None, help="YOLO base weights or CRNN checkpoint to resume from")
     p.add_argument("--name", default=None, help="Run name under --project (YOLO)")
     p.add_argument("--device", default="cpu", help="cpu, cuda, xpu or GPU index")
     p.add_argument("--epochs", type=int, default=100)
@@ -39,21 +36,17 @@ def add_train_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--input-width", type=int, default=128, help="CRNN strip width")
     p.add_argument("--lr", type=float, default=1e-3, help="CRNN learning rate")
     p.add_argument("--weight-decay", type=float, default=1e-4, help="CRNN weight decay")
-    p.add_argument("--weights-out", default="weights/crnn_scale/best.pt",
-                   help="CRNN best checkpoint path")
+    p.add_argument("--weights-out", default="weights/crnn_scale/best.pt", help="CRNN best checkpoint path")
     p.add_argument("--patience", type=int, default=50)
     p.add_argument("--workers", type=int, default=4, help="YOLO dataloader workers")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--cos_lr", action="store_true")
     p.add_argument("--lrf", type=float, default=0.01)
-    p.add_argument("--degrees", type=float, default=None,
-                   help="Rotation augmentation (default: 30 pose, 180 otherwise)")
-    p.add_argument("--fliplr", type=float, default=None,
-                   help="Horizontal flip probability (default: 0 pose, 0.5 otherwise)")
+    p.add_argument("--degrees", type=float, default=None, help="Rotation augmentation (default: 30 pose, 180 otherwise)")
+    p.add_argument("--fliplr", type=float, default=None, help="Horizontal flip probability (default: 0 pose, 0.5 otherwise)")
     p.add_argument("--hsv-v", type=float, default=0.4)
     p.add_argument("--mixup", type=float, default=0.0)
-    p.add_argument("--pose-weight", type=float, default=None,
-                   help="Keypoint loss weight for pose (default: Ultralytics value)")
+    p.add_argument("--pose-weight", type=float, default=None, help="Keypoint loss weight for pose (default: Ultralytics value)")
     p.add_argument("--project", default="outputs/train")
     p.set_defaults(func=cmd_train)
 
@@ -61,8 +54,7 @@ def add_train_parser(sub: argparse._SubParsersAction) -> None:
 def add_val_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("val", help="Validate YOLO detect/OBB/pose or the CRNN reader")
     p.add_argument("--task", choices=TASKS, default="auto")
-    p.add_argument("--data", "--yaml", dest="data", required=True,
-                   help="YOLO dataset yaml, or CRNN strip directory")
+    p.add_argument("--data", "--yaml", dest="data", required=True, help="YOLO dataset yaml, or CRNN strip directory")
     p.add_argument("--weights", required=True, help="Checkpoint to validate")
     p.add_argument("--device", default="cpu")
     p.add_argument("--imgsz", type=int, default=640)
@@ -81,8 +73,7 @@ def add_val_parser(sub: argparse._SubParsersAction) -> None:
 def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
     q = sub.add_parser("export-weight", help="Export to ONNX/OpenVINO or other Ultralytics formats")
     q.add_argument("--weights", required=True)
-    q.add_argument("--format", default="openvino",
-                   help="openvino, onnx, torchscript, engine, coreml, tflite, rknn, ...")
+    q.add_argument("--format", default="openvino", help="openvino, onnx, torchscript, engine, coreml, tflite, rknn, ...")
     q.add_argument("--imgsz", type=int, default=640)
     q.add_argument("--device", default="cpu")
     q.add_argument("--name", default=None)
@@ -262,10 +253,8 @@ def _crnn_train(args: argparse.Namespace) -> None:
         val_items = _crnn_items(root, "val")
         val_set = Dataset(val_items, args.input_height, args.input_width, char_to_index)
     batch = args.batch if args.batch and args.batch > 0 else 64
-    train_loader = DataLoader(train_set, batch_size=batch, shuffle=True,
-                              num_workers=0, collate_fn=_crnn_collate)
-    val_loader = DataLoader(val_set, batch_size=batch, shuffle=False,
-                            num_workers=0, collate_fn=_crnn_collate) if val_set else None
+    train_loader = DataLoader(train_set, batch_size=batch, shuffle=True, num_workers=0, collate_fn=_crnn_collate)
+    val_loader = DataLoader(val_set, batch_size=batch, shuffle=False, num_workers=0, collate_fn=_crnn_collate) if val_set else None
 
     net = _crnn_net_class()()
     if args.model:
@@ -277,8 +266,7 @@ def _crnn_train(args: argparse.Namespace) -> None:
     weights_out = Path(args.weights_out)
     weights_out.parent.mkdir(parents=True, exist_ok=True)
     best = -1.0
-    print(f"task=crnn device={device} train={len(train_set)} val={len(val_set) if val_set else 0} "
-          f"height={args.input_height} width={args.input_width} batch={batch}")
+    print(f"task=crnn device={device} train={len(train_set)} val={len(val_set) if val_set else 0} height={args.input_height} width={args.input_width} batch={batch}")
 
     for epoch in range(1, args.epochs + 1):
         net.train()
@@ -313,7 +301,6 @@ def _crnn_train(args: argparse.Namespace) -> None:
 def _crnn_validate(args: argparse.Namespace) -> None:
     import torch
     from torch.utils.data import DataLoader
-
     from gauge.stages.scale import _crnn_net_class
 
     root = Path(args.data)
@@ -323,14 +310,12 @@ def _crnn_validate(args: argparse.Namespace) -> None:
     items = _crnn_items(root, args.split)
     Dataset = _crnn_dataset_class()
     dataset = Dataset(items, args.input_height, args.input_width, char_to_index)
-    loader = DataLoader(dataset, batch_size=args.batch if args.batch > 0 else 64,
-                        shuffle=False, num_workers=0, collate_fn=_crnn_collate)
+    loader = DataLoader(dataset, batch_size=args.batch if args.batch > 0 else 64, shuffle=False, num_workers=0, collate_fn=_crnn_collate)
     net = _crnn_net_class()()
     net.load_state_dict(torch.load(args.weights, map_location="cpu"))
     net.to(device)
     accuracy, decimal_recall, count = _crnn_evaluate(net, loader, device, charset)
-    print(f"task=crnn device={device} split={args.split} strips={count} "
-          f"val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f}")
+    print(f"task=crnn device={device} split={args.split} strips={count} val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f}")
 
 
 def cmd_train(args: argparse.Namespace) -> None:
@@ -341,8 +326,7 @@ def cmd_train(args: argparse.Namespace) -> None:
 
     data_yaml = Path(args.data)
     model_name = _resolve_model(args)
-    trainer = YoloTrainer(model_name=model_name, device=args.device,
-                          task=None if args.task == "auto" else args.task)
+    trainer = YoloTrainer(model_name=model_name, device=args.device, task=None if args.task == "auto" else args.task)
     task = trainer.task
     _validate_dataset(data_yaml, task)
 
@@ -355,10 +339,7 @@ def cmd_train(args: argparse.Namespace) -> None:
     print("=" * 60)
     print(f"Hardware: CPU={cpu}, Device={dev}, Memory={mem}")
     print(f"Task={task}, Model={model_name}, Data={data_yaml}, Name={name}")
-    print(f"Params: Epochs={args.epochs}, Batch={args.batch}, Imgsz={args.imgsz}, "
-          f"Patience={args.patience}, CosLR={args.cos_lr}, LRF={args.lrf}, "
-          f"Degrees={degrees}, Fliplr={fliplr}, HSV-V={args.hsv_v}, Mixup={args.mixup}, "
-          f"AMP={amp_enabled}, Plots={plots_enabled}, Seed={args.seed}")
+    print(f"Params: Epochs={args.epochs}, Batch={args.batch}, Imgsz={args.imgsz}, Patience={args.patience}, CosLR={args.cos_lr}, LRF={args.lrf}, Degrees={degrees}, Fliplr={fliplr}, HSV-V={args.hsv_v}, Mixup={args.mixup}, AMP={amp_enabled}, Plots={plots_enabled}, Seed={args.seed}")
     print("=" * 60)
 
     extra = {"fliplr": fliplr}
@@ -431,8 +412,7 @@ def _default_name(weights_path: Path) -> str:
     return weights_path.stem
 
 
-def _anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float,
-                      max_det: int, classes_override: list[str] | None) -> Path | None:
+def _anylabeling_yaml(model, onnx_path: Path, name: str, conf_threshold: float, max_det: int, classes_override: list[str] | None) -> Path | None:
     task = model.task
     if task not in ANYLABELING_TYPE:
         print(f"[skip] task '{task}' has no X-AnyLabeling mapping (supported: {sorted(ANYLABELING_TYPE)})")
@@ -474,15 +454,11 @@ def cmd_export_weight(args: argparse.Namespace) -> None:
     name = _valid_name(args.name or _default_name(weights_path))
     classes_override = args.classes.split(",") if args.classes else None
     bar.set_postfix_str(args.format)
-    export_path = Path(model.export(format=args.format, imgsz=args.imgsz,
-                                    device=args.device, half=args.half,
-                                    int8=args.int8, dynamic=args.dynamic,
-                                    verbose=False))
+    export_path = Path(model.export(format=args.format, imgsz=args.imgsz, device=args.device, half=args.half, int8=args.int8, dynamic=args.dynamic, verbose=False))
     bar.update(1)
     bar.set_postfix_str("post")
     if args.format == "onnx":
-        _anylabeling_yaml(model, export_path, name, args.conf_threshold,
-                          args.max_det, classes_override)
+        _anylabeling_yaml(model, export_path, name, args.conf_threshold, args.max_det, classes_override)
     bar.update(1)
     bar.close()
     if args.format != "onnx":

@@ -27,8 +27,7 @@ def angle_bins(n_bins: int = 720) -> tuple[np.ndarray, np.ndarray]:
     dirs = np.stack([np.cos(rad), -np.sin(rad)], axis=1)
     return angles, dirs
 
-def ring_profile(gray: np.ndarray, cx: float, cy: float, dirs: np.ndarray,
-                 radii: np.ndarray, dark: np.ndarray) -> np.ndarray:
+def ring_profile(gray: np.ndarray, cx: float, cy: float, dirs: np.ndarray, radii: np.ndarray, dark: np.ndarray) -> np.ndarray:
     h, w = gray.shape
     proj = np.zeros(dirs.shape[0])
     for r_px in radii:
@@ -45,5 +44,4 @@ def unwrap_ring(gray: np.ndarray, center, r_in: float, r_out: float,
     radii = np.linspace(float(r_in), float(r_out), out_h)
     map_x = (cx + radii[:, None] * np.cos(angles)[None, :]).astype(np.float32)
     map_y = (cy - radii[:, None] * np.sin(angles)[None, :]).astype(np.float32)
-    return cv2.remap(gray, map_x, map_y, interpolation=cv2.INTER_LINEAR,
-                     borderMode=cv2.BORDER_REPLICATE)
+    return cv2.remap(gray, map_x, map_y, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
