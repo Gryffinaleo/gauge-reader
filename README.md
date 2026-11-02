@@ -45,6 +45,11 @@ pip install -r requirements.txt
 
 ## Usage
 
+Configuration is split into three files: `configs/train.yaml` (training and
+validation), `configs/infer.yaml` (inference pipeline, `obb`/`pose`/`classical`
+variants and the gauge-type table) and `configs/synth.json` (synthetic dataset
+generation and gauge catalogue).
+
 ### 1. Verify model weights
 
 Before training, verify the weight file's SHA256. With only a path it prints the digest; copy that value as the second argument to verify:
@@ -101,35 +106,42 @@ Labels are read from `dataset/synth` by default and written to `dataset/export/<
 
 ### 4. Training and validation
 
-The root `main.py` is the unified entry point and supports CPU / CUDA / Intel XPU. The following are usage examples:
+The root `main.py` is the unified entry point and supports CPU / CUDA / Intel XPU.
+Training defaults live in `configs/train.yaml`, so the CLI only needs the task name
+and any overrides. All artifacts stay under `outputs/`:
+
+- training artifacts: `outputs/train/<task>/` (weights, plots, `results.csv`, ...)
+- automatic validation after training: `outputs/val/<task>/`
+- CRNN checkpoint: `outputs/train/crnn/best.pt`
+
+Nothing is written to the default Ultralytics `runs/` directory.
 
 ```bash
-# detect
-python main.py train --task detect --model weights/yolo26n.pt --data dataset/export/detect.yaml --name detect --device xpu
+# YOLO tasks
+python main.py train --task detect --device xpu
+python main.py train --task pose   --device xpu
+python main.py train --task obb    --device xpu
+python main.py train --task text   --device xpu   # scale text detector
 
-# yolo-pose
-python main.py train --task pose --model yolo26n-pose.pt --data dataset/export/pose.yaml --name pose --device xpu
+# CRNN scale reader
+python main.py train --task crnn --device xpu --epochs 20
 
-# yolo-obb
-python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/export/obb.yaml --name obb --device xpu
-
-# crnn
-python main.py train --task crnn --data dataset/export/crnn --device xpu --epochs 20 --batch 128
-
-# validate yolo
-python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/export/pose.yaml --device xpu
-# validate crnn
-python main.py val --task crnn --data dataset/export/crnn --weights weights/crnn_scale/best.pt --device xpu
+# validate a trained task (default weights: outputs/train/<task>/weights/best.pt)
+python main.py val --task pose --device xpu
+python main.py val --task crnn --device xpu
 ```
 
 ### 5. Inference
 
 ```bash
-# main-pipeline
+# main pipeline (default variant comes from configs/infer.yaml)
 python main.py infer --input data/full/clock --output outputs/run --viz --max-images 20
 
-# CV-mode
-python -m tools infer --config configs/pipeline_classical.yaml --input data/full/clock --output outputs/run_classical
+# switch the S1/S2 geometry variant: obb | pose
+python -m tools infer --variant pose --input data/full/clock --output outputs/run_pose
+
+# classical CV pipeline: Hough detection + registry scale, no neural network
+python -m tools infer --variant classical --input data/full/clock --output outputs/run_classical
 ```
 
 ### 6. Weight export

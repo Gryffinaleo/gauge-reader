@@ -28,7 +28,7 @@ See the repository README ("构建合成数据集") for Docker/WSLc setup.
 from gauge.synth import generate
 
 manifest = generate(
-    config="configs/synth/synth.json",
+    config="configs/synth.json",
     out_dir="dataset/synth",
     count=200,
     start=0,

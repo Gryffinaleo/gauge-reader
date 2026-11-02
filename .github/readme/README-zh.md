@@ -47,6 +47,10 @@ pip install -r requirements.txt
 
 ## 用法
 
+配置只保留三份：`configs/train.yaml`（训练/验证）、`configs/infer.yaml`（推理流水线，
+含 `obb`/`pose`/`classical` 三种 variant 与表型参数表）、`configs/synth.json`
+（合成数据集生成与量程目录）。
+
 ### 1. 校验模型权重
 
 训练前需要校验权重文件的SHA256。
@@ -65,7 +69,7 @@ python -m tools download --out data
 python -m tools prepare
 ```
 
-- 合成数据集可通过`build_dataset.sh`构建，默认保存在`gauge/synth/`中，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点、OBB等标签信息：
+- 合成数据集可通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点、OBB等标签信息：
 
 ```bash
 # pull blender container from docker
@@ -103,35 +107,41 @@ python main.py export-labels --out crnn                  # 单独导出，如CRN
 
 ### 4. 训练与验证
 
-根目录 `main.py` 是统一入口，支持 CPU / CUDA / Intel XPU。以下部分为用法示例：
+根目录 `main.py` 是统一入口，支持 CPU / CUDA / Intel XPU。训练默认值集中在
+`configs/train.yaml`，命令行只需给任务名和需要覆盖的参数；所有产物都在 `outputs/` 下：
+
+- 训练产物：`outputs/train/<task>/`（权重、曲线、`results.csv` 等）
+- 训练结束的自动验证：`outputs/val/<task>/`
+- CRNN 权重：`outputs/train/crnn/best.pt`
+
+不会再写入 Ultralytics 默认的 `runs/` 目录。
 
 ```bash
-# detect
-python main.py train --task detect --model weights/yolo26n.pt --data dataset/export/detect.yaml --name detect --device cuda
+# YOLO 任务
+python main.py train --task detect --device xpu
+python main.py train --task pose   --device xpu
+python main.py train --task obb    --device xpu
+python main.py train --task text   --device xpu   # 刻度文本框检测器
 
-# yolo-pose
-python main.py train --task pose --model yolo26n-pose.pt --data dataset/export/pose.yaml --name pose --device cpu
+# CRNN 刻度识别
+python main.py train --task crnn --device xpu --epochs 20
 
-# yolo-obb
-python main.py train --task obb --model weights/yolo26n-obb.pt --data dataset/export/obb.yaml --name obb --device xpu
-
-# crnn
-python main.py train --task crnn --data dataset/export/crnn --device xpu --epochs 20 --batch 128
-
-# validate yolo
-python main.py val --weights outputs/train/pose/weights/best.pt --data dataset/export/pose.yaml --device cpu
-# validate crnn
-python main.py val --task crnn --data dataset/export/crnn --weights weights/crnn_scale/best.pt --device xpu
+# 验证（默认权重：outputs/train/<task>/weights/best.pt）
+python main.py val --task pose --device xpu
+python main.py val --task crnn --device xpu
 ```
 
 ### 5. 推理
 
 ```bash
-# main-pipeline
+# 主流水线（默认 variant 由 configs/infer.yaml 决定）
 python main.py infer --input data/full/clock --output outputs/run --viz --max-images 20
 
-# CV-mode
-python -m tools infer --config configs/pipeline_classical.yaml --input data/full/clock --output outputs/run_classical
+# 切换 S1/S2 几何方案：obb | pose
+python -m tools infer --variant pose --input data/full/clock --output outputs/run_pose
+
+# 纯 CV 方案：Hough 检测 + 表型参数表，不依赖神经网络
+python -m tools infer --variant classical --input data/full/clock --output outputs/run_classical
 ```
 
 ### 6. 权重导出
