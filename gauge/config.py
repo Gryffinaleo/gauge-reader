@@ -30,6 +30,11 @@ DEFAULTS: dict = {
             "iters": 500,
         },
         "pointer": {"method": "obb_axis"},
+        "pose": {
+            "weights": "weights/pose_yolo26/best.pt",
+            "conf": 0.25,
+            "imgsz": 640,
+        },
         "scale": {
             "engine": "crnn",
             "detector": "yolo",

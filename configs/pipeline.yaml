@@ -13,14 +13,19 @@ stages:
     conf: 0.25
     imgsz: 640
 
-  geometry:          # S1: circle_fit | hough
+  geometry:          # S1: circle_fit (OBB RANSAC) | pose (keypoint ellipse) | hough
     method: circle_fit
     ransac_thresh_px: 3.0
     min_ticks: 3
     iters: 500
 
-  pointer:           # S2: obb_axis | polar_projection
+  pointer:           # S2: obb_axis | polar_projection | pose (keypoint tip/tail)
     method: obb_axis
+
+  pose:              # S1/S2 alternative: yolo26n-pose keypoints (geometry.method: pose)
+    weights: weights/pose_yolo26/best.pt
+    conf: 0.25
+    imgsz: 640
 
   scale:             # S3: text box detection + CRNN recognition
     engine: crnn            # crnn | none

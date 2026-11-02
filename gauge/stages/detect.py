@@ -38,7 +38,7 @@ class DialDetector:
     def __init__(
         self,
         det_weights: str | Path,
-        obb_weights: str | Path,
+        obb_weights: str | Path | None = None,
         device: str = "xpu",
         conf: float = 0.25,
         imgsz: int = 640,
@@ -53,7 +53,7 @@ class DialDetector:
         self.obb_conf = float(obb_conf if obb_conf is not None else conf)
         self.obb_imgsz = int(obb_imgsz if obb_imgsz is not None else imgsz)
         self.det = YOLO(str(det_weights), task="detect")
-        self.obb = YOLO(str(obb_weights), task="obb")
+        self.obb = YOLO(str(obb_weights), task="obb") if obb_weights is not None else None
 
     def detect(self, image: np.ndarray) -> list[DialDetection]:
         results = self.det.predict(
@@ -77,6 +77,8 @@ class DialDetector:
         return dets
 
     def run_obb(self, crop: np.ndarray) -> list[ObbBox]:
+        if self.obb is None:
+            return []
         results = self.obb.predict(crop, device=self.device, conf=self.obb_conf, imgsz=self.obb_imgsz, verbose=False)
         r = results[0]
         boxes: list[ObbBox] = []

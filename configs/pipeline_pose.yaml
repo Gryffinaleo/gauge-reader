@@ -1,0 +1,45 @@
+# Pose variant: S1/S2 come from yolo26n-pose keypoints (ellipse fit + tip/tail)
+# instead of the OBB tick RANSAC. Everything else (S0 detect, S3 CRNN, S4
+# calibration) is identical to configs/pipeline.yaml.
+device: cpu
+
+stages:
+  detect:
+    method: yolo
+    weights: weights/detect_yolo26/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  pose:
+    weights: weights/pose_yolo26/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  geometry:
+    method: pose
+
+  pointer:
+    method: pose
+
+  scale:
+    engine: crnn
+    detector: yolo
+    weights: weights/crnn_scale/best.pt
+    text_weights: weights/text_yolo26/best.pt
+    text_conf: 0.25
+    text_imgsz: 640
+    input_height: 32
+    input_width: 128
+    min_conf: 0.6
+
+  calibration:
+    scale_source: auto
+    min_pairs: 3
+    max_residual_fs: 0.02
+    min_span_ratio: 0.5
+    ransac_iter: 200
+    pointer_margin_span: 0.15
+
+  registry:
+    file: configs/gauge_registry.yaml
+    entry: default

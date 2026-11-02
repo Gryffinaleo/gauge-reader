@@ -9,6 +9,7 @@ from gauge.config import Config, load_registry, pick_entry
 from gauge.core.imageio import imread_unicode
 from gauge.core.types import DialReading
 from gauge.stages import calibration, geometry, pointer, scale
+from gauge.stages import pose as pose_stage
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +18,7 @@ class GaugeReadingPipeline:
         self.cfg = cfg or Config.load()
         self.registry = load_registry(self._resolve(self.cfg.get("stages.registry.file")))
         self.detector = detector if detector is not None else self._build_detector()
+        self.pose_estimator = self._build_pose_estimator()
 
     def _build_detector(self):
         method = self.cfg.get("stages.detect.method")
@@ -29,7 +31,7 @@ class GaugeReadingPipeline:
 
             return DialDetector(
                 det_weights=self._resolve(self.cfg.get("stages.detect.weights")),
-                obb_weights=self._resolve(self.cfg.get("stages.obb.weights")),
+                obb_weights=self._obb_weights(),
                 device=self.cfg.get("device"),
                 conf=self.cfg.get("stages.detect.conf"),
                 imgsz=self.cfg.get("stages.detect.imgsz"),
@@ -37,6 +39,21 @@ class GaugeReadingPipeline:
                 obb_imgsz=self.cfg.get("stages.obb.imgsz"),
             )
         raise ValueError(f"Unknown S0 detection method: {method}, only yolo/hough available")
+
+    def _obb_weights(self) -> Path | None:
+        if self.cfg.get("stages.geometry.method") == "pose":
+            return None
+        return self._resolve(self.cfg.get("stages.obb.weights"))
+
+    def _build_pose_estimator(self):
+        if self.cfg.get("stages.geometry.method") != "pose":
+            return None
+        return pose_stage.PoseEstimator(
+            weights=self._resolve(self.cfg.get("stages.pose.weights")),
+            device=self.cfg.get("device"),
+            conf=self.cfg.get("stages.pose.conf"),
+            imgsz=self.cfg.get("stages.pose.imgsz"),
+        )
 
     def _resolve(self, path) -> Path:
         p = Path(path)
@@ -58,19 +75,26 @@ class GaugeReadingPipeline:
 
     def read_crop(self, crop: np.ndarray, obb_boxes=None) -> DialReading:
         reading = DialReading()
-        if obb_boxes is None:
-            obb_boxes = self.detector.run_obb(crop)
+        if self.pose_estimator is not None:
+            geo, pointer_pose = self.pose_estimator(crop)
+            if geo is None:
+                reading.rejected = True
+                reading.reason = "Failed to compute pose geometry"
+                return reading
+        else:
+            if obb_boxes is None:
+                obb_boxes = self.detector.run_obb(crop)
+            geo = geometry.run_geometry(crop, obb_boxes, self.cfg)
+            pointer_pose = pointer.run_pointer(crop, obb_boxes, geo, self.cfg) if geo is not None else None
 
-        geo = geometry.run_geometry(crop, obb_boxes, self.cfg)
         reading.geometry = geo
         if geo is None:
             reading.rejected = True
             reading.reason = "Failed to compute geometry"
             return reading
 
-        pose = pointer.run_pointer(crop, obb_boxes, geo, self.cfg)
-        reading.pointer = pose
-        if pose is None:
+        reading.pointer = pointer_pose
+        if pointer_pose is None:
             reading.rejected = True
             reading.reason = "Failed to locate pointer"
             return reading
@@ -82,7 +106,7 @@ class GaugeReadingPipeline:
             reading.reason = "Failed to recognize scale marks"
             return reading
 
-        cal, value, reason = calibration.run_calibration(pose, marks, self.cfg)
+        cal, value, reason = calibration.run_calibration(pointer_pose, marks, self.cfg)
         reading.calibration = cal
         if value is None:
             reading.rejected = True
