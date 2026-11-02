@@ -52,8 +52,8 @@ class DialDetector:
         self.det_imgsz = int(imgsz)
         self.obb_conf = float(obb_conf if obb_conf is not None else conf)
         self.obb_imgsz = int(obb_imgsz if obb_imgsz is not None else imgsz)
-        self.det = YOLO(str(det_weights))
-        self.obb = YOLO(str(obb_weights))
+        self.det = YOLO(str(det_weights), task="detect")
+        self.obb = YOLO(str(obb_weights), task="obb")
 
     def detect(self, image: np.ndarray) -> list[DialDetection]:
         results = self.det.predict(

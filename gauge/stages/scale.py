@@ -134,7 +134,7 @@ def _get_text_model(cfg):
     weights = _resolve(cfg.get("stages.scale.text_weights"))
     key = (weights, cfg.get("device"))
     if _TEXT_MODEL is None or _TEXT_MODEL_KEY != key:
-        _TEXT_MODEL = YOLO(str(weights))
+        _TEXT_MODEL = YOLO(str(weights), task="detect")
         _TEXT_MODEL_KEY = key
     return _TEXT_MODEL
 
@@ -260,7 +260,7 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[S
     source = "none"
 
     if engine == SOURCE_CRNN and mode in ("auto", SOURCE_CRNN):
-        missing = [path for path in _required_weights(cfg) if not path.is_file()]
+        missing = [path for path in _required_weights(cfg) if not path.exists()]
         if missing:
             if mode == SOURCE_CRNN:
                 raise FileNotFoundError(f"Weight not found：{missing[0]}")
