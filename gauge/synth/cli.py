@@ -4,7 +4,7 @@ Invoked by ``build_dataset.sh`` (repo root) inside a Blender container or throug
 a locally installed Blender running in headless mode::
 
     blender -b <scene.blend> -noaudio --python-exit-code 1 \
-        -P gauge/synth/_blender_entry.py -- --config configs/synth/synth.json --count 200
+        -P gauge/synth/_blender_entry.py -- --config configs/synth.json --count 200
 
 The shell script is the only supported external entry point; this module exists so
 the entry script and the Python API share one argument/config path.
@@ -17,7 +17,7 @@ import sys
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gauge.synth", description="Build a synthetic gauge dataset")
-    parser.add_argument("--config", default="configs/synth/synth.json", help="generation config JSON")
+    parser.add_argument("--config", default="configs/synth.json", help="generation config JSON")
     parser.add_argument("--out", default=None, help="output directory (default: config 'output')")
     parser.add_argument("--count", type=int, default=None, help="number of scenes to render")
     parser.add_argument("--start", type=int, default=None, help="first seed")

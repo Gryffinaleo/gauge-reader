@@ -14,7 +14,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("infer", help="achieve gauge value from images")
     p.add_argument("--input", required=True, help="File or directory of images to process")
-    p.add_argument("--config", default=None, help="Pipeline configuration (default: configs/pipeline.yaml)")
+    p.add_argument("--config", default=None, help="Inference config (default: configs/infer.yaml)")
+    p.add_argument("--variant", default=None, choices=("obb", "pose", "classical"),
+                   help="Pipeline variant override (default: config 'variant')")
     p.add_argument("--output", default=None, help="Output directory (default: outputs/run)")
     p.add_argument("--viz", action="store_true", help="Save visualization images for each dial")
     p.add_argument("--crop-mode", action="store_true", help="Input is already cropped dial image: skip S0 full-image detection")
@@ -56,7 +58,7 @@ def cmd_infer(args: argparse.Namespace) -> None:
     if args.viz:
         viz_dir.mkdir(exist_ok=True)
 
-    cfg = Config.load(args.config)
+    cfg = Config.load(args.config, variant=args.variant)
     pipeline = GaugeReadingPipeline(cfg)
     images = collect_images(input_path, args.max_images)
     if not images:

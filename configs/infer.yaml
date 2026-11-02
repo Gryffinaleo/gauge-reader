@@ -1,0 +1,91 @@
+# Inference config: pipeline stages, selectable variants and the gauge-type table.
+# Runtime defaults live in gauge/config.py (single source of truth); this file
+# only overrides them. Pick a variant with `--variant` (CLI) or `variant:` here.
+variant: obb            # obb | pose | classical
+device: cpu             # cpu | cuda | xpu | GPU index
+
+variants:
+  obb:                  # S1/S2 from yolo26n-obb ticks (RANSAC circle fit) + pointer OBB
+    stages:
+      geometry: {method: circle_fit}
+      pointer: {method: obb_axis}
+  pose:                 # S1/S2 from yolo26n-pose keypoints (ellipse fit + tip/tail)
+    stages:
+      geometry: {method: pose}
+      pointer: {method: pose}
+  classical:            # no neural networks: Hough dial/geometry, registry scale
+    stages:
+      detect: {method: hough}
+      geometry: {method: hough}
+      pointer: {method: polar_projection}
+      scale: {engine: none}
+      calibration: {scale_source: registry}
+
+stages:
+  detect:               # S0: yolo (table dial detection) | hough
+    method: yolo
+    weights: outputs/train/detect/weights/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  obb:                  # S0 second stage: OBB classes scale / center / pointer
+    weights: outputs/train/obb/weights/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  pose:                 # S1/S2 alternative: yolo26n-pose keypoints
+    weights: outputs/train/pose/weights/best.pt
+    conf: 0.25
+    imgsz: 640
+
+  geometry:             # S1: circle_fit (OBB RANSAC) | pose (keypoint ellipse) | hough
+    method: circle_fit
+    ransac_thresh_px: 3.0
+    min_ticks: 3
+    iters: 500
+
+  pointer:              # S2: obb_axis | polar_projection | pose (keypoint tip/tail)
+    method: obb_axis
+
+  scale:                # S3: text box detection + CRNN recognition
+    engine: crnn             # crnn | none
+    detector: yolo           # yolo (text detector) | polar (ring unwrap)
+    weights: outputs/train/crnn/best.pt
+    text_weights: outputs/train/text/weights/best.pt
+    text_conf: 0.25
+    text_imgsz: 640
+    input_height: 32
+    input_width: 128
+    min_conf: 0.6
+    ring_in: 0.60            # polar detector only
+    ring_out: 0.82           # polar detector only
+
+  calibration:          # S4: RANSAC linear fit over recognised scale marks
+    scale_source: auto       # auto | crnn | registry
+    min_pairs: 3
+    max_residual_fs: 0.02    # residual limit as a fraction of full scale
+    min_span_ratio: 0.5
+    ransac_iter: 200
+    pointer_margin_span: 0.15
+
+  registry:             # gauge-type table used when CRNN marks are unavailable
+    entry: default
+    entries:
+      default:
+        value_min: 0.0
+        value_max: 1.6
+        unit: MPa
+        start_angle_deg: 225.0
+        sweep_deg: 270.0
+      gauge_0_2p5:
+        value_min: 0.0
+        value_max: 2.5
+        unit: MPa
+        start_angle_deg: 225.0
+        sweep_deg: 270.0
+      gauge_0_10:
+        value_min: 0.0
+        value_max: 10.0
+        unit: MPa
+        start_angle_deg: 225.0
+        sweep_deg: 270.0

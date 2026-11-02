@@ -10,10 +10,8 @@ Dependency-free (stdlib only): runs inside Blender's bundled Python.
 """
 from __future__ import annotations
 
-import json
 import random
 from dataclasses import dataclass, field
-from pathlib import Path
 
 # Arc span choices: (span_deg, weight). 270 deg dominates real pressure gauges.
 SPAN_CHOICES: tuple[tuple[float, float], ...] = (
@@ -73,10 +71,13 @@ class DialSpec:
         return self.vmin + index * self.division
 
 
-def load_catalog(path: str | Path) -> list[ScaleEntry]:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+def parse_catalog(data: dict) -> list[ScaleEntry]:
+    """Expand the catalogue blocks embedded in the generation config into entries."""
+    blocks = data.get("blocks") if isinstance(data, dict) else None
+    if not blocks:
+        raise ValueError("generation config.catalogue has no 'blocks'")
     entries: list[ScaleEntry] = []
-    for block in data["blocks"]:
+    for block in blocks:
         for case_mm in block["case_mm"]:
             for accuracy in block["classes"]:
                 for vmin, vmax, division, divisions in block["rows"]:
@@ -92,7 +93,7 @@ def load_catalog(path: str | Path) -> list[ScaleEntry]:
                         )
                     )
     if not entries:
-        raise ValueError(f"empty catalogue: {path}")
+        raise ValueError("generation config.catalogue is empty")
     return entries
 
 

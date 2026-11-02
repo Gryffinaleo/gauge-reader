@@ -19,7 +19,7 @@ export MSYS2_ARG_CONV_EXCL='*'
 IMAGE="${SYNTH_IMAGE:-docker.m.daocloud.io/linuxserver/blender:4.1.1}"
 ENGINE="${SYNTH_ENGINE:-auto}"
 BLENDER_BIN="${SYNTH_BLENDER:-}"
-CONFIG="configs/synth/synth.json"
+CONFIG="configs/synth.json"
 OUT=""
 COUNT=""
 START=""
@@ -37,7 +37,7 @@ Usage: bash build_dataset.sh [options]
   --out DIR          output directory (default: from config, usually dataset/synth)
   --variant NAME     main (default) or decimal
   --device DEVICE    Cycles device: auto (default), cpu, cuda or optix
-  --config FILE      generation config (default: configs/synth/synth.json)
+  --config FILE      generation config (default: configs/synth.json)
   --engine ENGINE    auto (default), wslc, docker or blender (headless, no container)
   --blender PATH     local Blender executable (implies --engine blender)
   --image IMAGE      Blender image (default: docker.m.daocloud.io/linuxserver/blender:4.1.1)

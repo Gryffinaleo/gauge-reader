@@ -1,4 +1,4 @@
-"""Runtime config and gauge-type table: DEFAULTS is the single source of truth."""
+"""Inference config: defaults, config-file loading and the gauge-type table."""
 from __future__ import annotations
 
 import copy
@@ -9,17 +9,47 @@ import yaml
 
 from gauge.core.types import SOURCE_REGISTRY, ScaleMark
 
+DEFAULT_REGISTRY_ENTRIES: dict = {
+    "default": {
+        "value_min": 0.0,
+        "value_max": 1.6,
+        "unit": "MPa",
+        "start_angle_deg": 225.0,
+        "sweep_deg": 270.0,
+    },
+    "gauge_0_2p5": {
+        "value_min": 0.0,
+        "value_max": 2.5,
+        "unit": "MPa",
+        "start_angle_deg": 225.0,
+        "sweep_deg": 270.0,
+    },
+    "gauge_0_10": {
+        "value_min": 0.0,
+        "value_max": 10.0,
+        "unit": "MPa",
+        "start_angle_deg": 225.0,
+        "sweep_deg": 270.0,
+    },
+}
+
 DEFAULTS: dict = {
+    "variant": "obb",
     "device": "cpu",
     "stages": {
         "detect": {
             "method": "yolo",
-            "weights": "weights/detect_yolo26/best.pt",
+            "weights": "outputs/train/detect/weights/best.pt",
             "conf": 0.25,
             "imgsz": 640,
         },
         "obb": {
-            "weights": "weights/obb_yolo26/best.pt",
+            "weights": "outputs/train/obb/weights/best.pt",
+            "conf": 0.25,
+            "imgsz": 640,
+        },
+        "pose": {
+            "weights": "outputs/train/pose/weights/best.pt",
             "conf": 0.25,
             "imgsz": 640,
         },
@@ -30,16 +60,11 @@ DEFAULTS: dict = {
             "iters": 500,
         },
         "pointer": {"method": "obb_axis"},
-        "pose": {
-            "weights": "weights/pose_yolo26/best.pt",
-            "conf": 0.25,
-            "imgsz": 640,
-        },
         "scale": {
             "engine": "crnn",
             "detector": "yolo",
-            "weights": "weights/crnn_scale/best.pt",
-            "text_weights": "weights/text_yolo26/best.pt",
+            "weights": "outputs/train/crnn/best.pt",
+            "text_weights": "outputs/train/text/weights/best.pt",
             "text_conf": 0.25,
             "text_imgsz": 640,
             "input_height": 32,
@@ -56,11 +81,16 @@ DEFAULTS: dict = {
             "ransac_iter": 200,
             "pointer_margin_span": 0.15,
         },
-        "registry": {"file": "configs/gauge_registry.yaml"},
+        "registry": {
+            "entry": "default",
+            "entries": copy.deepcopy(DEFAULT_REGISTRY_ENTRIES),
+        },
     },
 }
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG_PATH = _REPO_ROOT / "configs" / "infer.yaml"
+
 
 class Config(dict):
     def __init__(self, data: dict | None = None):
@@ -75,12 +105,28 @@ class Config(dict):
         return node
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> "Config":
-        cfg_path = Path(path) if path is not None else _REPO_ROOT / "configs" / "pipeline.yaml"
+    def load(cls, path: str | Path | None = None, variant: str | None = None) -> "Config":
+        cfg_path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+        if not cfg_path.is_absolute():
+            cfg_path = _REPO_ROOT / cfg_path
         data = copy.deepcopy(DEFAULTS)
-        loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        loaded = _read_yaml(cfg_path)
+        variants = loaded.pop("variants", {}) or {}
         _deep_update(data, loaded)
+        selected = variant or data.get("variant") or "obb"
+        if selected not in variants:
+            raise ValueError(f"unknown pipeline variant {selected!r}; available: {', '.join(sorted(variants))}")
+        _deep_update(data["stages"], variants[selected].get("stages", {}))
+        data["variant"] = selected
         return cls(data)
+
+
+def _read_yaml(path: str | Path) -> dict:
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"config must be a mapping: {path}")
+    return data
+
 
 def _deep_update(base: dict, override: dict) -> None:
     for key, value in override.items():
@@ -89,10 +135,11 @@ def _deep_update(base: dict, override: dict) -> None:
         else:
             base[key] = value
 
-def load_registry(path: str | Path | None) -> dict:
-    """Raise if the table is missing or malformed; no silent fallback."""
-    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-    return data.get("entries", {})
+
+def registry_entries(cfg) -> dict:
+    entries = cfg.get("stages.registry.entries")
+    return entries if isinstance(entries, dict) and entries else copy.deepcopy(DEFAULT_REGISTRY_ENTRIES)
+
 
 def registry_marks(entry: dict) -> list[ScaleMark]:
     start = float(entry["start_angle_deg"])
@@ -103,6 +150,7 @@ def registry_marks(entry: dict) -> list[ScaleMark]:
         ScaleMark(angle_deg=start % 360.0, value=vmin, text=str(vmin), source=SOURCE_REGISTRY, s_coord=0.0),
         ScaleMark(angle_deg=(start - sweep) % 360.0, value=vmax, text=str(vmax), source=SOURCE_REGISTRY, s_coord=-sweep),
     ]
+
 
 def pick_entry(registry: dict, cfg) -> dict | None:
     name = cfg.get("stages.registry.entry", "default")

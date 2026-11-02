@@ -31,11 +31,11 @@ APP_NAME_EN = "Pressure Gauge Intelligent Reading System"
 APP_VERSION = "V1.0"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DET_WEIGHTS = "weights/detect_yolo26/best.pt"
-DEFAULT_OBB_WEIGHTS = "weights/obb_yolo26/best.pt"
-DEFAULT_SCALE_WEIGHTS = "weights/crnn_scale/best.pt"
+DEFAULT_DET_WEIGHTS = "outputs/train/detect/weights/best.pt"
+DEFAULT_OBB_WEIGHTS = "outputs/train/obb/weights/best.pt"
+DEFAULT_SCALE_WEIGHTS = "outputs/train/crnn/best.pt"
 SETTINGS_PATH = Path.home() / ".gauge_reader_gui" / "settings.json"
-REGISTRY_PATH = Path("configs") / "gauge_registry.yaml"
+INFERENCE_CONFIG_PATH = Path("configs") / "infer.yaml"
 LEDGER_PATH = Path.home() / ".gauge_reader_gui" / "ledger.db"
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp")
@@ -194,28 +194,29 @@ GAUGE_REGISTRY_ENTRIES: dict = {
     },
 }
 
-def registry_abs_path(path: str | Path | None = None) -> Path:
-    p = Path(path) if path else REGISTRY_PATH
+def inference_config_path(path: str | Path | None = None) -> Path:
+    p = Path(path) if path else INFERENCE_CONFIG_PATH
     return p if p.is_absolute() else REPO_ROOT / p
 
 def load_registry(path: str | Path | None = None) -> dict:
-    target = registry_abs_path(path)
+    target = inference_config_path(path)
     try:
         import yaml
     except ImportError:
         logger.warning("未安装 pyyaml，使用内置表型参数表")
         return copy.deepcopy(GAUGE_REGISTRY_ENTRIES)
     if not target.exists():
-        logger.info("表型参数表不存在，使用内置表型：%s", target)
+        logger.info("推理配置不存在，使用内置表型：%s", target)
         return copy.deepcopy(GAUGE_REGISTRY_ENTRIES)
     try:
         data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
     except Exception:
-        logger.warning("表型参数表解析失败，使用内置表型：%s", target, exc_info=True)
+        logger.warning("推理配置解析失败，使用内置表型：%s", target, exc_info=True)
         return copy.deepcopy(GAUGE_REGISTRY_ENTRIES)
-    entries = data.get("entries") if isinstance(data, dict) else None
+    registry = (data.get("stages") or {}).get("registry") or {} if isinstance(data, dict) else {}
+    entries = registry.get("entries")
     if not isinstance(entries, dict) or not entries:
-        logger.warning("表型参数表没有可用的 entries，使用内置表型：%s", target)
+        logger.warning("推理配置没有可用的表型 entries，使用内置表型：%s", target)
         return copy.deepcopy(GAUGE_REGISTRY_ENTRIES)
     merged: dict = {}
     for name, entry in entries.items():
@@ -232,20 +233,28 @@ def save_registry(entries: dict, path: str | Path | None = None) -> bool:
     except ImportError:
         logger.warning("未安装 pyyaml，无法保存表型参数表")
         return False
-    target = registry_abs_path(path)
+    target = inference_config_path(path)
+    try:
+        data = yaml.safe_load(target.read_text(encoding="utf-8")) if target.exists() else {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    stages = data.setdefault("stages", {})
+    registry = stages.setdefault("registry", {})
+    registry.pop("file", None)
+    registry["entries"] = {str(key): dict(value) for key, value in entries.items()}
     header = (
-        "# 表型参数表：已知表型的量程与刻度弧段（S3 回退/直读模式）。\n"
+        "# Inference config. `stages.registry.entries` 由 GUI 设置页维护，也可手工编辑。\n"
         "# 角度为数学角约定（y 向上、逆时针、0°=右），start 为 value_min 对应方向，\n"
         "# 指针随读数增大沿 start - sweep 方向旋转。\n"
-        "# 本文件由「指针式压力表智能读数系统」设置页维护，也可以手工编辑。\n"
     )
-    payload = {"entries": {str(k): dict(v) for k, v in entries.items()}}
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        body = yaml.safe_dump(payload, allow_unicode=True, sort_keys=False, default_flow_style=False)
+        body = yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=False)
         target.write_text(header + body, encoding="utf-8")
     except OSError:
-        logger.warning("表型参数表写入失败：%s", target, exc_info=True)
+        logger.warning("推理配置写入失败：%s", target, exc_info=True)
         return False
     return True
 
@@ -309,7 +318,7 @@ DEFAULTS: dict = {
             "ransac_iter": 200,
             "pointer_margin_span": 0.15,
         },
-        "registry": {"file": "configs/gauge_registry.yaml", "entry": "default"},
+        "registry": {"entry": "default"},
     },
     "output": {"viz": True},
 }
@@ -986,7 +995,7 @@ def _read_value(cal: Calibration, pose: PointerPose, ref_mark: ScaleMark, s_min:
 class GaugeReadingPipeline:
     def __init__(self, cfg: GaugeConfig | None = None, detector=None):
         self.cfg = cfg or GaugeConfig()
-        self.registry = load_registry(self.cfg.get("stages.registry.file"))
+        self.registry = load_registry()
         self.detector = detector if detector is not None else self._build_detector()
 
     def _build_detector(self):
@@ -1763,7 +1772,7 @@ def probe_environment() -> list[dict]:
     except OSError as exc:
         add("中文路径读写", "fail", f"{type(exc).__name__}: {exc}", "请检查配置目录权限")
 
-    registry_file = registry_abs_path()
+    registry_file = inference_config_path()
     entries = load_registry()
     names = "、".join(list(entries.keys())[:5])
     if registry_file.exists():
@@ -2347,7 +2356,7 @@ class MainWindow(QMainWindow):
         btn_row.addStretch(1)
         lay.addLayout(btn_row)
 
-        hint = QLabel(f"参数表文件：{registry_abs_path()}；写入后立即生效，无需重启软件。")
+        hint = QLabel(f"表型参数文件：{inference_config_path()}（stages.registry.entries）；写入后立即生效。")
         hint.setObjectName("HintLabel")
         hint.setWordWrap(True)
         lay.addWidget(hint)
@@ -2611,10 +2620,10 @@ class MainWindow(QMainWindow):
 
     def _write_entries(self, message: str, keep: str | None = None):
         if not save_registry(self._registry_entries):
-            QMessageBox.warning(self, APP_NAME, f"参数表写入失败：{registry_abs_path()}")
+            QMessageBox.warning(self, APP_NAME, f"表型参数写入失败：{inference_config_path()}")
             return
         self._reload_entry_combo(keep=keep)
-        self._show_status(f"{message}，参数表已写入 {registry_abs_path().name}")
+        self._show_status(f"{message}，表型参数已写入 {inference_config_path().name}")
 
     def _pick_weights(self, edit: QLineEdit):
         path, _ = QFileDialog.getOpenFileName(self, "选择权重文件", "", "模型权重 (*.pt);;所有文件 (*)")

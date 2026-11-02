@@ -8,7 +8,7 @@ project proper. The generation logic only runs inside Blender's bundled Python
 Public entry point::
 
     from gauge.synth import generate
-    manifest = generate("configs/synth/synth.json", "dataset/synth", count=200)
+    manifest = generate("configs/synth.json", "dataset/synth", count=200)
 
 The supported external workflow is the single shell script
 ``build_dataset.sh`` (repository root; see the README); this API exists for

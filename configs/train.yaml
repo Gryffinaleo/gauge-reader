@@ -1,0 +1,49 @@
+# Training config for `python main.py train` and `python main.py val`.
+# These are defaults only: every value can still be overridden on the CLI.
+# Run artifacts always go under `project` / `val_project`; the default Ultralytics
+# `runs/` directory is never used.
+device: cpu
+project: outputs/train
+val_project: outputs/val
+epochs: 100
+batch: -1            # YOLO: -1 = auto; CRNN: <=0 = 64
+imgsz: 1280
+workers: 4
+seed: 0
+patience: 50
+
+# Per-task defaults. `text` trains a detect model for scale text boxes, so its
+# trainer is `detect` while its own output name stays `text`.
+tasks:
+  detect:
+    model: weights/yolo26n.pt
+    data: dataset/export/detect.yaml
+    name: detect
+
+  obb:
+    model: weights/yolo26n-obb.pt
+    data: dataset/export/obb.yaml
+    name: obb
+
+  pose:
+    model: weights/yolo26n-pose.pt
+    data: dataset/export/pose.yaml
+    name: pose
+    degrees: 30
+    fliplr: 0.0
+
+  text:
+    trainer: detect
+    model: weights/yolo26n.pt
+    data: dataset/export/text.yaml
+    name: text
+
+  crnn:
+    data: dataset/export/crnn
+    epochs: 20
+    batch: 128
+    input_height: 32
+    input_width: 128
+    lr: 0.001
+    weight_decay: 0.0001
+    weights_out: outputs/train/crnn/best.pt

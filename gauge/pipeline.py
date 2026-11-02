@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gauge.config import Config, load_registry, pick_entry
+from gauge.config import Config, pick_entry, registry_entries
 from gauge.core.imageio import imread_unicode
 from gauge.core.types import DialReading
 from gauge.stages import calibration, geometry, pointer, scale
@@ -16,7 +16,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 class GaugeReadingPipeline:
     def __init__(self, cfg: Config | None = None, detector=None):
         self.cfg = cfg or Config.load()
-        self.registry = load_registry(self._resolve(self.cfg.get("stages.registry.file")))
+        self.registry = registry_entries(self.cfg)
         self.detector = detector if detector is not None else self._build_detector()
         self.pose_estimator = self._build_pose_estimator()
 

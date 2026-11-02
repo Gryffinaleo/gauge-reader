@@ -29,6 +29,7 @@ dist/
 # outputs and weights
 /outputs/
 /weights/
+/runs/
 *.pt
 *.pth
 

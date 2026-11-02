@@ -21,7 +21,7 @@ from gauge.synth.instances import (
     spawn_instance,
 )
 from gauge.synth.scene import add_wall, hide_sources, purge_generated, scene_setup, setup_world
-from gauge.synth.spec import format_value, load_catalog, sample_spec
+from gauge.synth.spec import format_value, parse_catalog, sample_spec
 
 LAYOUTS = {
     1: [(0.0, 0.0)],
@@ -240,7 +240,7 @@ def generate(cfg: dict) -> Path:
     (out_dir / "images").mkdir(parents=True, exist_ok=True)
     (out_dir / "annotations").mkdir(parents=True, exist_ok=True)
     asset_root = resolve(cfg["asset_root"])
-    catalog = load_catalog(resolve(cfg["catalog"]))
+    catalog = parse_catalog(cfg["catalog"])
     log(f"catalog entries={len(catalog)} asset_root={asset_root} variant={cfg.get('variant')}")
 
     device = scene_setup(cfg)

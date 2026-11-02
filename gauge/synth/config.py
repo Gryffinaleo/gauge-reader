@@ -1,8 +1,8 @@
 """Generation-config loading and defaults for the synthetic dataset subsystem.
 
-Configs are plain JSON (``configs/synth/*.json``) so the generator only needs
-the standard library inside Blender. Paths are resolved against the repository
-root, never the current working directory.
+The generator reads one JSON file (``configs/synth.json``) that also embeds the
+gauge catalogue, so Blender only needs a single config. Paths are resolved
+against the repository root, never the current working directory.
 """
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ import json
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "synth.json"
 
 SUPPORTED_VARIANTS = ("main", "decimal")
 SUPPORTED_DEVICES = ("auto", "cpu", "cuda", "optix")
 
 DEFAULTS: dict = {
     "asset_root": "dataset",
-    "catalog": "configs/gauge_catalog.json",
     "output": "dataset/synth",
     "device": "auto",
     "width": 1280,
@@ -104,8 +104,9 @@ def _validate(cfg: dict) -> None:
         raise ValueError(f"count must be positive, got {cfg['count']}")
     if int(cfg["width"]) <= 0 or int(cfg["height"]) <= 0:
         raise ValueError("width/height must be positive")
-    if not resolve(cfg["catalog"]).exists():
-        raise FileNotFoundError(f"catalogue not found: {resolve(cfg['catalog'])}")
+    catalog = cfg.get("catalog")
+    if not isinstance(catalog, dict) or not catalog.get("blocks"):
+        raise ValueError("generation config must contain a 'catalog' object with 'blocks'")
     total = float(sum(cfg["splits"].values()))
     if abs(total - 1.0) > 1e-6:
         raise ValueError(f"splits must sum to 1.0, got {total}")
