@@ -77,7 +77,7 @@ wslc pull docker.m.daocloud.io/linuxserver/blender:latest
 # 参考https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings
 
 bash build_dataset.sh --count 2000 --engine blender --device optix # using optix + blender headless
-bash build_dataset.sh --count 200 --out outputs/synth              # using blender container
+bash build_dataset.sh --count 200 --out dataset/synth              # using blender container
 python gauge/synth/validate.py --dataset dataset/synth
 ```
 
@@ -105,13 +105,13 @@ python main.py export-labels --out crnn                  # 单独导出，如CRN
 
 ```bash
 # YOLO 任务
-python main.py train --task detect --device xpu
-python main.py train --task pose   --device xpu
-python main.py train --task obb    --device xpu
-python main.py train --task text   --device xpu   # 刻度文本框检测器
+python main.py train --task detect --device cuda --epochs 500 --batch 8 # 表盘检测
+python main.py train --task pose --device cpu --epochs 500 --batch 8    # 关键点检测
+python main.py train --task obb --device cuda                           # OBB检测
+python main.py train --task text --device xpu                           # 刻度文本框检测
 
 # CRNN 刻度识别
-python main.py train --task crnn --device xpu --epochs 20
+python main.py train --task crnn --device cuda --epochs 500
 
 # 验证（默认权重：outputs/train/<task>/weights/best.pt）
 python main.py val --task pose --device xpu
