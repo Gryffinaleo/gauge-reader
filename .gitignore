@@ -36,6 +36,7 @@ dist/
 # tools and docs
 /references/
 /docs/
+/notebooks/random-scan-generate.ipynb
 
 # system
 .idea/
