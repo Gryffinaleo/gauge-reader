@@ -11,6 +11,8 @@ from pathlib import Path
 import cv2
 from tqdm import tqdm
 
+from gauge.core.imageio import fit_strip
+
 LABEL_TO_CLS = {
     "clock": ("detect", 0),
     "scale": ("obb", 0),
@@ -312,13 +314,6 @@ def _export_yolo(scenes: list[dict], out: Path, task: str) -> dict:
     return counts
 
 
-def _resize_strip(gray, height: int, width: int):
-    src_h, src_w = gray.shape[:2]
-    new_w = max(4, min(width, int(round(src_w * height / src_h))))
-    resized = cv2.resize(gray, (new_w, height), interpolation=cv2.INTER_AREA)
-    return cv2.copyMakeBorder(resized, 0, 0, 0, width - new_w, cv2.BORDER_REPLICATE)
-
-
 def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict:
     from gauge.core.imageio import imread_unicode, imwrite_unicode
 
@@ -348,7 +343,7 @@ def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict
                     x2, y2 = min(img_w, int(x2) + pad), min(img_h, int(y2) + pad)
                     if x2 - x1 < 3 or y2 - y1 < 3:
                         continue
-                    strip = _resize_strip(gray[y1:y2, x1:x2], height, width)
+                    strip = fit_strip(gray[y1:y2, x1:x2], height, width)
                     name = f"{annotation['scene_id']}_g{gauge['gauge_id']}_a{arc['arc_id']}_l{index}.png"
                     imwrite_unicode(out / "images" / split / name, strip)
                     rows[split].append(f"images/{split}/{name}\t{content}")

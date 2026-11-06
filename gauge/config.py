@@ -41,7 +41,7 @@ DEFAULTS: dict = {
             "method": "yolo",
             "weights": "outputs/train/detect/weights/best.pt",
             "conf": 0.25,
-            "imgsz": 640,
+            "imgsz": 1280,
         },
         "obb": {
             "weights": "outputs/train/obb/weights/best.pt",

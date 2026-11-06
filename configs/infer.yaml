@@ -26,7 +26,7 @@ stages:
     method: yolo
     weights: outputs/train/detect/weights/best.pt
     conf: 0.25
-    imgsz: 640
+    imgsz: 1280          # must match the training imgsz; real 1920x1080 dials are 2-3x smaller than synth dials
 
   obb:                  # S0 second stage: OBB classes scale / center / pointer
     weights: outputs/train/obb/weights/best.pt

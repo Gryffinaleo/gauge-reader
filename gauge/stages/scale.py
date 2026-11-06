@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from gauge.config import pick_entry, registry_marks
+from gauge.core.imageio import fit_strip
 from gauge.core.polar import angle_diff_deg, atan2_math, normalize_deg, unwrap_ring
 from gauge.core.types import SOURCE_CRNN, SOURCE_REGISTRY, ScaleMark
 
@@ -106,8 +107,8 @@ class CrnnRecognizer:
 
     def _preprocess(self, patch: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
-        resized = cv2.resize(gray, (self.input_width, self.input_height), interpolation=cv2.INTER_LINEAR)
-        return (resized.astype(np.float32) / 255.0 - 0.5) / 0.5
+        strip = fit_strip(gray, self.input_height, self.input_width)
+        return (strip.astype(np.float32) / 255.0 - 0.5) / 0.5
 
 def _resolve(path: str | Path) -> Path:
     p = Path(path)

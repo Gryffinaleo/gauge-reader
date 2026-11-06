@@ -18,3 +18,17 @@ def imwrite_unicode(path: str | Path, image: np.ndarray) -> bool:
         return False
     buf.tofile(str(path))
     return True
+
+def fit_strip(gray: np.ndarray, height: int, width: int) -> np.ndarray:
+    """Fit a text strip into ``height x width``, preserving its aspect ratio.
+
+    The strip is resized to the target height with the width scaled
+    proportionally, then right-padded with edge replication. Training
+    (``tools/dataset.py``) and inference (``CrnnRecognizer``) share this
+    function so both see the same crop geometry.
+    """
+    src_h, src_w = gray.shape[:2]
+    new_w = max(4, min(int(width), int(round(src_w * height / src_h))))
+    resized = cv2.resize(gray, (new_w, int(height)), interpolation=cv2.INTER_AREA)
+    return cv2.copyMakeBorder(resized, 0, 0, 0, int(width) - new_w, cv2.BORDER_REPLICATE)
+
