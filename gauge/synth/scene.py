@@ -50,6 +50,13 @@ def hide_sources(flag: bool = True) -> None:
             obj.hide_render = flag
 
 
+def hide_default_objects() -> None:
+    """Hide Blender's default cube (``Cube``/``Cube.001``) left in the source .blend."""
+    for obj in bpy.data.objects:
+        if obj.name == "Cube" or obj.name.startswith("Cube."):
+            obj.hide_render = True
+
+
 def configure_device(scene, cfg: dict) -> str:
     """Select the Cycles device; a GPU request falls back to CPU when unavailable."""
     requested = str(cfg.get("device", "auto")).lower()

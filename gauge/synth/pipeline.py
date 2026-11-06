@@ -23,6 +23,7 @@ from gauge.synth.instances import (
 )
 from gauge.synth.scene import (
     add_wall,
+    hide_default_objects,
     hide_sources,
     purge_generated,
     scene_setup,
@@ -138,8 +139,11 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
     ood = split == "ood"
     purge_generated()
     hide_sources(True)
+    hide_default_objects()
     setup_world(asset_root, rng)
     cam = bpy.data.objects["Camera"]
+    fov_lo, fov_hi = cfg.get("camera_fov_deg", [35.0, 55.0])
+    cam.data.angle = math.radians(rng.uniform(float(fov_lo), float(fov_hi)))
     if not ood and rng.random() < float(cfg.get("negative_prob", 0.0)):
         return run_negative(cfg, asset_root, seed, out_dir, split)
     # fix the bucket once per image, but resample the angle inside the bucket on retries
@@ -253,9 +257,12 @@ def run_negative(cfg: dict, asset_root: Path, seed: int, out_dir: Path, split: s
     rng = random.Random(seed)
     purge_generated()
     hide_sources(True)
+    hide_default_objects()
     setup_world(asset_root, rng)
     add_wall(rng, asset_root, cfg)
     cam = bpy.data.objects["Camera"]
+    fov_lo, fov_hi = cfg.get("camera_fov_deg", [35.0, 55.0])
+    cam.data.angle = math.radians(rng.uniform(float(fov_lo), float(fov_hi)))
     place_camera(
         cam,
         distance=rng.uniform(6.0, 12.0),
