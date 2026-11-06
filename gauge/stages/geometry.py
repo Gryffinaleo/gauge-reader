@@ -3,17 +3,36 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from gauge.core.polar import angle_bins, atan2_math, ring_profile
+from gauge.core.polar import angle_bins, atan2_math, ellipse_angle_deg, ring_profile
 from gauge.core.types import CLASS_CENTER, CLASS_SCALE, DialGeometry, TickMark
 
 def run_geometry(crop: np.ndarray, obb_boxes: list, cfg) -> DialGeometry | None:
     method = cfg.get("stages.geometry.method")
     geo = None
-    if method == "circle_fit":
+    if method in ("ellipse_fit", "auto"):
+        geo = _ellipse_fit_from_obb(crop, obb_boxes, cfg)
+    if geo is None and method in ("ellipse_fit", "circle_fit", "auto"):
         geo = _circle_fit_from_obb(crop, obb_boxes, cfg)
     if geo is None:
         geo = _hough_geometry(crop, cfg)
     return geo
+
+
+def angle_of_point(geometry: DialGeometry, point) -> float:
+    """Point angle in the dial plane, undoing perspective via the fitted ellipse."""
+    if geometry.ellipse is not None:
+        major, minor, theta = geometry.ellipse
+        return ellipse_angle_deg(point, geometry.center, major, minor, theta)
+    return atan2_math(float(point[1]) - geometry.center[1], float(point[0]) - geometry.center[0])
+
+
+def _adaptive_threshold(crop, cfg, radius: float | None = None) -> float:
+    h, w = crop.shape[:2]
+    ratio = float(cfg.get("stages.geometry.ransac_thresh_ratio", 0.008))
+    base = float(radius) * ratio if radius else min(h, w) * ratio * 0.5
+    lo = float(cfg.get("stages.geometry.ransac_thresh_min_px", 1.5))
+    hi = float(cfg.get("stages.geometry.ransac_thresh_max_px", 8.0))
+    return float(np.clip(base, lo, hi))
 
 def _quad_corners(quad: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     best = None
@@ -37,10 +56,54 @@ def _kasa_circle(pts: np.ndarray) -> tuple[np.ndarray, float] | None:
         return None
     return np.array([cx, cy]), float(np.sqrt(r2))
 
+def _ellipse_fit_from_obb(crop, obb_boxes, cfg) -> DialGeometry | None:
+    h, w = crop.shape[:2]
+    min_ticks = max(5, int(cfg.get("stages.geometry.ellipse_min_ticks", 5)))
+    scale_boxes = [b for b in obb_boxes if b.cls_id == CLASS_SCALE]
+    if len(scale_boxes) < min_ticks:
+        return None
+    tick_pts = []
+    for box in scale_boxes:
+        p, q = _quad_corners(box.quad.reshape(4, 2))
+        tick_pts.append((p + q) / 2.0)
+    points = np.asarray(tick_pts, dtype=np.float32)
+    if len(points) < 5:
+        return None
+    try:
+        (cx, cy), (axis_a, axis_b), angle = cv2.fitEllipse(points)
+    except cv2.error:
+        return None
+    if axis_a < axis_b:
+        axis_a, axis_b = axis_b, axis_a
+        angle += 90.0
+    major, minor = float(axis_a), float(axis_b)
+    if minor <= 1.0 or minor / major < 0.30:
+        return None
+    if not (0 <= cx < w and 0 <= cy < h):
+        return None
+    theta = float(angle) % 180.0
+    ticks = []
+    for point in points:
+        ticks.append(TickMark(
+            angle_deg=ellipse_angle_deg(point, (cx, cy), major, minor, theta),
+            center=(float(point[0]), float(point[1])),
+            length=0.0,
+        ))
+    ticks.sort(key=lambda t: t.angle_deg)
+    return DialGeometry(
+        center=(float(cx), float(cy)),
+        radius=max(4.0, (major + minor) / 4.0),
+        ticks=ticks,
+        method="ellipse_fit",
+        n_inliers=len(ticks),
+        ellipse=(major, minor, theta),
+    )
+
+
 def _circle_fit_from_obb(crop, obb_boxes, cfg) -> DialGeometry | None:
     h, w = crop.shape[:2]
     min_ticks = int(cfg.get("stages.geometry.min_ticks"))
-    thresh = float(cfg.get("stages.geometry.ransac_thresh_px"))
+    thresh = _adaptive_threshold(crop, cfg)
     iters = int(cfg.get("stages.geometry.iters"))
 
     center_boxes = [b for b in obb_boxes if b.cls_id == CLASS_CENTER]

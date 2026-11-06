@@ -9,11 +9,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    from tools import check, dataset, inference, training
+    from tools import check, dataset, degrade, evaluate, inference, synth_assets, training
 
     inference.add_parsers(sub)
     training.add_parsers(sub)
     dataset.add_parsers(sub)
+    evaluate.add_parser(sub)
+    synth_assets.add_parser(sub)
+    degrade.add_parser(sub)
     check.add_parsers(sub)
     return parser
 

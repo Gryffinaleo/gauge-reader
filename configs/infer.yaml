@@ -5,7 +5,11 @@ variant: obb            # obb | pose | classical
 device: cpu             # cpu | cuda | xpu | GPU index
 
 variants:
-  obb:                  # S1/S2 from yolo26n-obb ticks (RANSAC circle fit) + pointer OBB
+  obb:                  # S1/S2 from yolo26n-obb ticks (ellipse/circle fit) + pointer OBB
+    stages:
+      geometry: {method: ellipse_fit}
+      pointer: {method: obb_axis, min_conf: 0.2}
+  obb_circle:           # circle-only geometry, kept for A/B evaluation
     stages:
       geometry: {method: circle_fit}
       pointer: {method: obb_axis}
@@ -25,35 +29,46 @@ stages:
   detect:               # S0: yolo (table dial detection) | hough
     method: yolo
     weights: outputs/train/detect/weights/best.pt
-    conf: 0.25
-    imgsz: 1280          # must match the training imgsz; real 1920x1080 dials are 2-3x smaller than synth dials
+    conf: 0.35           # raised: background circles are rejected by confidence + size filter
+    imgsz: 1280          # must match the training imgsz
+    iou: 0.5
+    max_det: 30
+    min_ratio: 0.02      # dial side / image long side (real gauges are 0.10-0.45)
+    max_ratio: 0.80
 
-  obb:                  # S0 second stage: OBB classes scale / center / pointer
+  obb:                  # S0 second stage: OBB classes scale / center / pointer (crop domain)
     weights: outputs/train/obb/weights/best.pt
     conf: 0.25
     imgsz: 640
 
-  pose:                 # S1/S2 alternative: yolo26n-pose keypoints
+  pose:                 # S1/S2 alternative: yolo26n-pose keypoints (crop domain)
     weights: outputs/train/pose/weights/best.pt
     conf: 0.25
     imgsz: 640
 
-  geometry:             # S1: circle_fit (OBB RANSAC) | pose (keypoint ellipse) | hough
-    method: circle_fit
-    ransac_thresh_px: 3.0
+  geometry:             # S1: ellipse_fit | circle_fit (OBB) | pose (keypoint ellipse) | hough
+    method: circle_fit   # base default keeps the standalone GUI compatible; variant "obb" uses ellipse_fit
+    ransac_thresh_ratio: 0.008   # threshold = clip(radius * ratio, min, max)
+    ransac_thresh_min_px: 1.5
+    ransac_thresh_max_px: 8.0
+    ellipse_min_ticks: 5
     min_ticks: 3
     iters: 500
 
   pointer:              # S2: obb_axis | polar_projection | pose (keypoint tip/tail)
     method: obb_axis
+    min_conf: 0.2
 
-  scale:                # S3: text box detection + CRNN recognition
+  scale:                # S3: text box detection + CRNN recognition (value + unit)
     engine: crnn             # crnn | none
     detector: yolo           # yolo (text detector) | polar (ring unwrap)
     weights: outputs/train/crnn/best.pt
     text_weights: outputs/train/text/weights/best.pt
     text_conf: 0.25
     text_imgsz: 640
+    text_multi_scale: [0.75, 1.0, 1.25]
+    text_ring_in: 0.35
+    text_ring_out: 1.05
     input_height: 32
     input_width: 128
     min_conf: 0.6
@@ -61,7 +76,7 @@ stages:
     ring_out: 0.82           # polar detector only
 
   calibration:          # S4: RANSAC linear fit over recognised scale marks
-    scale_source: auto       # auto | crnn | registry
+    scale_source: crnn       # auto | crnn | registry (crnn = reject rather than guess)
     min_pairs: 3
     max_residual_fs: 0.02    # residual limit as a fraction of full scale
     min_span_ratio: 0.5

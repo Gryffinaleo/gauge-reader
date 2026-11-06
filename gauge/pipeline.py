@@ -37,6 +37,10 @@ class GaugeReadingPipeline:
                 imgsz=self.cfg.get("stages.detect.imgsz"),
                 obb_conf=self.cfg.get("stages.obb.conf"),
                 obb_imgsz=self.cfg.get("stages.obb.imgsz"),
+                iou=self.cfg.get("stages.detect.iou", 0.5),
+                max_det=self.cfg.get("stages.detect.max_det", 30),
+                min_ratio=self.cfg.get("stages.detect.min_ratio", 0.02),
+                max_ratio=self.cfg.get("stages.detect.max_ratio", 0.80),
             )
         raise ValueError(f"Unknown S0 detection method: {method}, only yolo/hough available")
 
@@ -99,7 +103,7 @@ class GaugeReadingPipeline:
             reading.reason = "Failed to locate pointer"
             return reading
 
-        marks, source = scale.run_scale_labels(crop, geo, self.cfg, self.registry)
+        marks, source, unit = scale.run_scale_labels(crop, geo, self.cfg, self.registry)
         reading.scale_marks = marks
         if not marks:
             reading.rejected = True
@@ -114,7 +118,11 @@ class GaugeReadingPipeline:
             return reading
 
         reading.value = value
-        reading.unit = self._unit()
+        fallback_unit = None
+        if (self.cfg.get("stages.scale.engine") == "none"
+                or self.cfg.get("stages.calibration.scale_source") == "registry"):
+            fallback_unit = self._unit()
+        reading.unit = unit or fallback_unit
         return reading
 
     def _unit(self) -> str | None:

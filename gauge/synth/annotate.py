@@ -50,11 +50,17 @@ def annotate_instance(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
     pointer_obb = geometry.obb8(
         geometry.oriented_box_around_segment(tip_px, tail_px, pointer_width_px)
     )
+    unit_bbox = _object_bbox_px(inst.unit_text, width, height) if inst.unit_text is not None else None
 
     return {
         "gauge_id": inst.idx,
         "gauge_type": "pressure",
-        "unit": "MPa",
+        "unit": inst.unit,
+        "unit_text": None if unit_bbox is None else {
+            "content": inst.unit,
+            "bbox": unit_bbox,
+            "role": "unit",
+        },
         "case_mm": spec.case_mm,
         "accuracy_class": spec.accuracy,
         "range": {"min": spec.vmin, "max": spec.vmax},
@@ -90,7 +96,7 @@ def annotate_instance(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
                 "arc_id": 0,
                 "value_start": spec.vmin,
                 "value_end": spec.vmax,
-                "unit": "MPa",
+                "unit": inst.unit,
                 "angle_start_deg": round(ticks[0]["angle_deg"], 4),
                 "angle_end_deg": round(ticks[-1]["angle_deg"], 4),
                 "span_deg": spec.span_deg,

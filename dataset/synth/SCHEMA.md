@@ -17,6 +17,10 @@ dataset/synth/
 
 Required fields: `scene_id`, `split`, `source`, `variant`, `seed`, `git_commit`.
 
+`split ∈ {train, val, ood}`; `ood` scenes are generated with stronger degradation and
+larger view angles and are used only for evaluation. `source = "synth-negative"`
+marks gauge-free background scenes (empty `gauges`) used as hard negatives for S0.
+
 ```jsonc
 {
   "scene_id": "syn_000123",
@@ -25,9 +29,12 @@ Required fields: `scene_id`, `split`, `source`, `variant`, `seed`, `git_commit`.
   "variant": "main",
   "seed": 123,
   "git_commit": "<sha>",
+  "degradation": {"noise": 6.2, "glare": true, "jpeg": 71},
   "gauges": [{
     "bbox_2d": [x, y, w, h],
     "dial_center": [x, y], "dial_radius": px,
+    "unit": "MPa",
+    "unit_text": {"content": "MPa", "bbox": [x1, y1, x2, y2], "role": "unit"},
     "keypoints": {
       "center": [x, y], "pointer_tip": [x, y], "pointer_tail": [x, y],
       "arc_start": [x, y], "arc_end": [x, y], "dial_top": [x, y], "dial_right": [x, y],
@@ -52,5 +59,7 @@ Required fields: `scene_id`, `split`, `source`, `variant`, `seed`, `git_commit`.
 }
 ```
 
-`role ∈ {value, unit, serial, brand, class}`. Training labels are derived from
-this schema; exported YOLO labels must not be edited by hand.
+`role ∈ {value, unit, serial, brand, class}`. The unit is also rendered as its own
+annotated text object (`unit_text`), so S3 can OCR `MPa` / `kPa` separately from the
+scale labels. Training labels are derived from this schema; exported YOLO labels
+must not be edited by hand.

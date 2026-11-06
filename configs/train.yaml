@@ -19,11 +19,13 @@ tasks:
     model: weights/yolo26n.pt
     data: dataset/export/detect.yaml
     name: detect
+    augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.4, hsv_v: 0.5}
 
   obb:
     model: weights/yolo26n-obb.pt
     data: dataset/export/obb.yaml
     name: obb
+    augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.3, hsv_v: 0.5}
 
   pose:
     model: weights/yolo26n-pose.pt
@@ -31,12 +33,14 @@ tasks:
     name: pose
     degrees: 30
     fliplr: 0.0
+    augment: {scale: 0.6, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   text:
     trainer: detect
     model: weights/yolo26n.pt
     data: dataset/export/text.yaml
     name: text
+    augment: {degrees: 180, fliplr: 0.0, scale: 0.7, translate: 0.15, perspective: 0.0005, mosaic: 0.5, close_mosaic: 10, erasing: 0.2, hsv_v: 0.5}
 
   crnn:
     data: dataset/export/crnn
@@ -47,3 +51,4 @@ tasks:
     lr: 0.001
     weight_decay: 0.0001
     weights_out: outputs/train/crnn/best.pt
+    augment: {brightness: 0.25, contrast: 0.25, blur: 0.3, noise: 0.2, jpeg: 0.3}

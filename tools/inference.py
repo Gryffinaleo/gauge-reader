@@ -15,7 +15,7 @@ def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("infer", help="achieve gauge value from images")
     p.add_argument("--input", required=True, help="File or directory of images to process")
     p.add_argument("--config", default=None, help="Inference config (default: configs/infer.yaml)")
-    p.add_argument("--variant", default=None, choices=("obb", "pose", "classical"),
+    p.add_argument("--variant", default=None, choices=("obb", "obb_circle", "pose", "classical"),
                    help="Pipeline variant override (default: config 'variant')")
     p.add_argument("--output", default=None, help="Output directory (default: outputs/run)")
     p.add_argument("--viz", action="store_true", help="Save visualization images for each dial")
@@ -84,11 +84,15 @@ def cmd_infer(args: argparse.Namespace) -> None:
                     "center": list(r.geometry.center),
                     "radius": r.geometry.radius,
                     "method": r.geometry.method,
+                    "ellipse": None if r.geometry.ellipse is None else list(r.geometry.ellipse),
                     "n_ticks": len(r.geometry.ticks),
                 },
                 "pointer": None if r.pointer is None else {
                     "angle_deg": r.pointer.angle_deg, "method": r.pointer.method,
+                    "conf": r.pointer.conf,
                 },
+                "unit": r.unit,
+                "scale_source": r.calibration.source if r.calibration is not None else None,
                 "scale_marks": [
                     {"angle_deg": m.angle_deg, "value": m.value, "text": m.text, "source": m.source, "conf": m.conf}
                     for m in r.scale_marks

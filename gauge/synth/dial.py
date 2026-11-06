@@ -97,3 +97,24 @@ def build_dial(inst, font_pool: list, rng, cfg: dict | None = None) -> None:
         obj.parent = inst.empty
         inst.texts.append((index, obj))
     inst.tick_objects = tick_positions
+    build_unit_text(inst, font, mat_black, rng, cfg)
+
+
+def build_unit_text(inst, font, mat_black, rng, cfg: dict) -> None:
+    """Render the gauge unit (MPa/kPa) as a separate, annotatable text object."""
+    if not inst.unit:
+        return
+    size_lo, size_hi = cfg.get("unit_text_size", [0.06, 0.09])
+    curve = bpy.data.curves.new(f"{GEN_PREFIX}{inst.name}_unit", type="FONT")
+    curve.body = inst.unit
+    if font is not None:
+        curve.font = font
+    curve.size = rng.uniform(float(size_lo), float(size_hi))
+    curve.align_x = "CENTER"
+    curve.align_y = "CENTER"
+    curve.materials.append(mat_black)
+    obj = bpy.data.objects.new(f"{GEN_PREFIX}{inst.name}_unit_text", curve)
+    link(obj)
+    obj.location = Vector((rng.uniform(-0.10, 0.10), rng.uniform(-0.50, -0.38), 0.007))
+    obj.parent = inst.empty
+    inst.unit_text = obj

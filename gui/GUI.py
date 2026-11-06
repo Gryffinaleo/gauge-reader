@@ -657,7 +657,7 @@ def _polar_projection(crop: np.ndarray, geometry: DialGeometry) -> PointerPose |
     mean_ang = float(np.sum(seg * wts) / wts.sum())
     return PointerPose(angle_deg=(mean_ang + 360) % 360, tip=None, tail=None, method="polar_projection")
 
-CHARSET = "0123456789.-"
+CHARSET = "0123456789.-MPakbr"
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 _MAX_TEXT_LEN = 6
 _MAX_VALUE = 1e4
@@ -717,8 +717,17 @@ class CrnnRecognizer:
             return self._net
         import torch
 
+        global CHARSET
+        state = torch.load(self.weights, map_location="cpu")
+        rows = int(state["fc.weight"].shape[0]) - 1
+        if rows == len(CHARSET):
+            pass
+        elif rows == 12:  # legacy checkpoint without unit characters
+            CHARSET = "0123456789.-"
+        else:
+            raise RuntimeError(f"unsupported CRNN checkpoint charset size: {rows}")
         net = _crnn_net_class()()
-        net.load_state_dict(torch.load(self.weights, map_location="cpu"))
+        net.load_state_dict(state)
         net.to(self.device).eval()
         self._net, self._torch = net, torch
         return net
@@ -746,9 +755,12 @@ class CrnnRecognizer:
 
     def _preprocess(self, patch: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch
-        resized = cv2.resize(gray, (self.input_width, self.input_height),
-                             interpolation=cv2.INTER_LINEAR)
-        return (resized.astype(np.float32) / 255.0 - 0.5) / 0.5
+        src_h, src_w = gray.shape[:2]
+        new_w = max(4, min(int(self.input_width), int(round(src_w * self.input_height / src_h))))
+        resized = cv2.resize(gray, (new_w, int(self.input_height)), interpolation=cv2.INTER_AREA)
+        strip = cv2.copyMakeBorder(resized, 0, 0, 0, int(self.input_width) - new_w,
+                                   cv2.BORDER_REPLICATE)
+        return (strip.astype(np.float32) / 255.0 - 0.5) / 0.5
 
 def unwrap_ring(gray: np.ndarray, center, r_in: float, r_out: float,
                 n_cols: int = 720, out_h: int = 48) -> np.ndarray:

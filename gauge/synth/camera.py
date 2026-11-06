@@ -19,11 +19,9 @@ def log(*args) -> None:
 
 def sample_view_angle(cfg: dict, rng) -> tuple[str, float]:
     dist = cfg["view_angle"]
-    bucket = rng.choices(
-        ["frontal", "small", "medium"],
-        weights=[dist["frontal"], dist["small"], dist["medium"]],
-        k=1,
-    )[0]
+    buckets = [name for name in ("frontal", "small", "medium", "large") if name in dist]
+    weights = [float(dist[name]) for name in buckets]
+    bucket = rng.choices(buckets, weights=weights, k=1)[0]
     if bucket == "frontal":
         return bucket, 0.0
     lo, hi = dist[f"{bucket}_range"]
@@ -115,6 +113,7 @@ def solve_camera(cfg: dict, instances: list, cam, rng, ratio_range=None, extent=
     target = Vector((0.0, 0.0, 0.0))
     ratio_range = ratio_range or cfg.get("dial_ratio", [0.35, 0.55])
     target_ratio = rng.uniform(*ratio_range)
+    ratio_lo, ratio_hi = cfg.get("ratio_bounds", [0.07, 0.62])
     min_gap = float(cfg.get("min_gauge_gap_px", 12.0))
 
     f_px = (width / 2.0) / math.tan(float(cam.data.angle) / 2.0)
@@ -136,7 +135,7 @@ def solve_camera(cfg: dict, instances: list, cam, rng, ratio_range=None, extent=
         ok = (
             info["min_inside"] >= 0.999
             and info["min_gap"] >= min_gap
-            and 0.21 <= info["mean_ratio"] <= 0.62
+            and ratio_lo <= info["mean_ratio"] <= ratio_hi
         )
         if ok:
             info["view_angle"] = view_angle

@@ -13,6 +13,17 @@ def angle_diff_deg(a: float, b: float) -> float:
 def atan2_math(dy_img: float, dx_img: float) -> float:
     return float(np.degrees(np.arctan2(-float(dy_img), float(dx_img))))
 
+
+def ellipse_angle_deg(point, center, major: float, minor: float, theta_deg: float) -> float:
+    """Angle of an image point after undoing a fitted ellipse's affine distortion."""
+    dx = float(point[0]) - float(center[0])
+    dy = float(point[1]) - float(center[1])
+    rad = np.radians(float(theta_deg))
+    cos_t, sin_t = float(np.cos(rad)), float(np.sin(rad))
+    u = dx * cos_t + dy * sin_t
+    v = -dx * sin_t + dy * cos_t
+    return normalize_deg(float(np.degrees(np.arctan2(-v / max(minor, 1e-6), u / max(major, 1e-6)))))
+
 def dir_from_angle_deg(angle_deg: float) -> tuple[float, float]:
     rad = np.radians(angle_deg)
     return float(np.cos(rad)), float(-np.sin(rad))

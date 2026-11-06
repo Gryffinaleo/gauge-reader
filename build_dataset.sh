@@ -238,6 +238,23 @@ rm -f "$OUT/progress.json"
 [[ -f "$REPO/dataset/blender_project/fakemeter_oil_new.blend" ]] \
   || die "missing Blender scene: dataset/blender_project/fakemeter_oil_new.blend"
 
+# Host-side asset preparation (cleaned dial textures) must precede rendering.
+if [[ -n "$PY" ]]; then
+  ASSET_ROOT="$("$PY" - "$CONFIG" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get("asset_root", "dataset"))
+except Exception:
+    print("dataset")
+PY
+)"
+  log "preparing synthetic assets ($ASSET_ROOT)"
+  "$PY" -m tools synth-assets --asset-root "$ASSET_ROOT" --out-root outputs/synth_assets \
+    || die "failed to prepare synthetic assets"
+else
+  log "warning: no Python found; cleaned dial textures skipped"
+fi
+
 # --------------------------------------------------------------- render backend
 CONTAINER=""
 CMD=()
@@ -338,13 +355,22 @@ fi
 
 IMAGES=$(find "$OUT/images" -maxdepth 1 -name '*.jpg' 2>/dev/null | wc -l | tr -d ' ')
 log "rendered $IMAGES image(s) -> $OUT"
+REPO_HOST="$(pwd -W 2>/dev/null || pwd)"
+OUT_HOST="$(cd "$OUT" && { pwd -W 2>/dev/null || pwd; })"
+
+# ------------------------------------------------------------------ degradation
+if [[ -n "$PY" ]]; then
+  log "applying photometric degradation"
+  "$PY" -m tools degrade-synth --dataset "$OUT_HOST" --config "$CONFIG" \
+    || die "photometric degradation failed"
+else
+  log "warning: no Python found; imaging degradation skipped"
+fi
 
 # ------------------------------------------------------------------ validation
 if [[ "$DO_VALIDATE" == 1 ]]; then
   [[ -n "$PY" ]] || die "no Python interpreter found for validation (set PYTHON=...)"
   log "validating"
-  REPO_HOST="$(pwd -W 2>/dev/null || pwd)"
-  OUT_HOST="$(cd "$OUT" && { pwd -W 2>/dev/null || pwd; })"
   if ! "$PY" "$REPO_HOST/gauge/synth/validate.py" --dataset "$OUT_HOST" \
         --report "$OUT_HOST/validation_report.json"; then
     die "dataset validation failed; see $OUT/validation_report.json"

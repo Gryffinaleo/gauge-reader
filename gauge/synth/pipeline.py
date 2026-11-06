@@ -10,9 +10,10 @@ import traceback
 from pathlib import Path
 
 import bpy
+from mathutils import Vector
 
 from gauge.synth import annotate as annotate_mod
-from gauge.synth.camera import log, sample_view_angle, solve_camera
+from gauge.synth.camera import log, place_camera, sample_view_angle, solve_camera
 from gauge.synth.config import assign_split, resolve
 from gauge.synth.dial import build_dial, build_font_pool
 from gauge.synth.instances import (
@@ -20,7 +21,14 @@ from gauge.synth.instances import (
     randomize_glass,
     spawn_instance,
 )
-from gauge.synth.scene import add_wall, hide_sources, purge_generated, scene_setup, setup_world
+from gauge.synth.scene import (
+    add_clutter,
+    add_wall,
+    hide_sources,
+    purge_generated,
+    scene_setup,
+    setup_world,
+)
 from gauge.synth.spec import format_value, parse_catalog, sample_spec
 
 LAYOUTS = {
@@ -95,11 +103,20 @@ def sample_gauges(cfg: dict, rng) -> int:
     return rng.choices(choices, weights=weights, k=1)[0]
 
 
-def ratio_range_for(n_gauges: int, cfg: dict) -> list[float]:
-    """More gauges must be smaller, otherwise the no-occlusion spacing cannot be met."""
-    lo, hi = cfg.get("dial_ratio", [0.35, 0.55])
+def ratio_range_for(n_gauges: int, cfg: dict, rng, wide_boost: float = 0.0) -> list[float]:
+    """Return the dial/width ratio range; wide shots match the real photo distribution."""
+    wide_prob = min(1.0, float(cfg.get("wide_prob", 0.0)) + float(wide_boost))
+    if rng.random() < wide_prob:
+        lo, hi = cfg.get("wide_ratio", [0.07, 0.22])
+    else:
+        lo, hi = cfg.get("dial_ratio", [0.35, 0.55])
     cap = {1: hi, 2: min(hi, 0.50), 3: min(hi, 0.38), 4: min(hi, 0.32)}.get(n_gauges, hi)
     return [min(lo, cap), cap]
+
+
+def sample_unit(cfg: dict, rng) -> str:
+    units = list(cfg.get("units", {"MPa": 1.0}).items())
+    return rng.choices([name for name, _ in units], weights=[float(w) for _, w in units], k=1)[0]
 
 
 def sample_spec_for_variant(cfg: dict, catalog: list, rng):
@@ -122,17 +139,23 @@ def _label_texts(spec) -> list[str]:
 def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed: int,
               out_dir: Path) -> dict:
     rng = random.Random(seed)
+    split = assign_split(seed, cfg)
+    ood = split == "ood"
     purge_generated()
     hide_sources(True)
     setup_world(asset_root, rng)
     cam = bpy.data.objects["Camera"]
-    # fix the bucket once per image (so the 50/35/15 mix is not biased by retries), but
-    # resample the angle inside the bucket on every attempt so oblique framings can still fit
+    if not ood and rng.random() < float(cfg.get("negative_prob", 0.0)):
+        return run_negative(cfg, asset_root, seed, out_dir, split)
+    # fix the bucket once per image, but resample the angle inside the bucket on retries
     bucket, _ = sample_view_angle(cfg, rng)
+    if ood:
+        bucket = "large"
+    wide_boost = 0.5 if ood else 0.0
 
     for _attempt in range(MAX_ATTEMPTS):
         n_gauges = sample_gauges(cfg, rng)
-        ratio_range = ratio_range_for(n_gauges, cfg)
+        ratio_range = ratio_range_for(n_gauges, cfg, rng, wide_boost)
         positions = LAYOUTS[n_gauges]
         extent = (
             max(abs(x) for x, _ in positions),
@@ -146,6 +169,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
                 asset_root, rng, font_pool,
             )
             inst.spec = spec
+            inst.unit = sample_unit(cfg, rng)
             inst.read_frac = rng.uniform(0.03, 0.97)
             randomize_glass(inst, rng)
             rotate_deg = inst.read_frac * spec.span_deg
@@ -155,12 +179,18 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
             instances.append(inst)
 
         if rng.random() < float(cfg.get("wall_prob", 0.5)):
-            add_wall(rng)
+            add_wall(rng, asset_root, cfg)
+        clutter = cfg.get("clutter") or {}
+        if rng.random() < float(clutter.get("props_prob", 0.0)):
+            add_clutter(asset_root, rng, cfg)
 
         if bucket == "frontal":
             view_angle = 0.0
         else:
             view_angle = rng.uniform(*cfg["view_angle"][f"{bucket}_range"])
+            if ood:
+                view_angle += float((cfg.get("ood") or {}).get("view_angle_boost", 0.0))
+                view_angle = min(view_angle, float(cfg["view_angle"].get("large_range", [20.0, 45.0])[1]))
 
         info = solve_camera(cfg, instances, cam, rng, ratio_range, extent,
                             view_angle=view_angle, bucket=bucket)
@@ -169,9 +199,8 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
             continue
 
         bpy.context.view_layer.update()
-        # view angles must stay small: check them *after* the camera is placed
         angles = [_instance_view_angle(inst) for inst in instances]
-        if max(angles) > float(cfg.get("max_instance_view_angle", 22.0)):
+        if max(angles) > float(cfg.get("max_instance_view_angle", 45.0)):
             purge_generated()
             continue
         camera_info = {
@@ -196,7 +225,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
             "file_name": f"{name}.jpg",
             "width": int(cfg["width"]),
             "height": int(cfg["height"]),
-            "split": assign_split(seed, cfg),
+            "split": split,
             "source": "synth",
             "variant": variant,
             "seed": seed,
@@ -226,6 +255,58 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
         }
 
     raise RuntimeError(f"failed to satisfy constraints for seed {seed}")
+
+
+def run_negative(cfg: dict, asset_root: Path, seed: int, out_dir: Path, split: str) -> dict:
+    """Render a gauge-free background scene used as a hard negative for S0."""
+    rng = random.Random(seed)
+    purge_generated()
+    hide_sources(True)
+    setup_world(asset_root, rng)
+    add_wall(rng, asset_root, cfg)
+    if rng.random() < float((cfg.get("clutter") or {}).get("props_prob", 0.0)):
+        add_clutter(asset_root, rng, cfg)
+    cam = bpy.data.objects["Camera"]
+    place_camera(
+        cam,
+        distance=rng.uniform(6.0, 12.0),
+        view_angle=rng.uniform(0.0, 10.0),
+        azimuth=rng.uniform(0.0, 360.0),
+        roll=rng.uniform(*cfg.get("camera_roll_deg", [-20.0, 20.0])),
+        target=Vector((0.0, 0.0, 0.0)),
+    )
+    bpy.context.view_layer.update()
+    variant = str(cfg.get("variant", "main"))
+    name = f"{variant}_{seed:06d}"
+    image_path = out_dir / "images" / f"{name}.jpg"
+    bpy.context.scene.render.filepath = str(image_path)
+    bpy.ops.render.render(write_still=True)
+    record = {
+        "scene_id": name,
+        "file_name": f"{name}.jpg",
+        "width": int(cfg["width"]),
+        "height": int(cfg["height"]),
+        "split": split,
+        "source": "synth-negative",
+        "variant": variant,
+        "seed": seed,
+        "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
+        "camera": {},
+        "gauges": [],
+    }
+    (out_dir / "annotations" / f"{name}.json").write_text(
+        json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    purge_generated()
+    return {
+        "seed": seed,
+        "scene_id": name,
+        "split": split,
+        "n_gauges": 0,
+        "bucket": "negative",
+        "view_angle": 0.0,
+        "gauges": [],
+    }
 
 
 def _instance_view_angle(inst) -> float:

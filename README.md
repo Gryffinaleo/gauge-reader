@@ -65,7 +65,7 @@ python -m tools download --out data
 python -m tools prepare
 ```
 
-- 合成数据集可通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、指针角、关键点等标签信息：
+- 合成数据集可通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。渲染前会清理表盘底图并生成可标注的 `MPa/kPa` 单位文字，渲染后自动做模糊/噪声/反光/曝光/JPEG 退化；数据集同时包含 5% 的 `ood` 挑战集和少量无表盘负样本。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、单位、指针角、关键点等标签信息：
 
 ```bash
 # pull blender container from docker
@@ -91,17 +91,19 @@ python main.py export-labels --out detect,obb,pose,crnn  # 选定格式
 python main.py export-labels --out crnn                  # 单独导出，如CRNN
 ```
 
-默认从 `dataset/synth` 读取，按对应导出格式输出到 `dataset/export/`中：
+默认从 `dataset/synth` 读取，按对应导出格式输出到 `dataset/export/`中。`obb/pose/text` 默认导出为 **crop 域**（与推理时的表盘裁剪一致），`detect` 保持整图；需要整图对齐时可加 `--full-frame`，并用 `--out-root` 指定其他导出根目录。
 
 | 格式 | 输出 | 说明 |
 |---|---|---|
-| `detect` | `dataset/export/detect` | 表盘框，class=`gauge` |
-| `pose` | `dataset/export/pose` | 7 关键点 + `kpt_shape: [7,3]` |
-| `obb` | `dataset/export/obb` | `scale` / `center` / `pointer` |
-| `text` | `dataset/export/text` | 刻度文本框，class=`text` |
-| `crnn` | `dataset/export/crnn` | 32×128 灰度条带 + 文本标签 |
+| `detect` | `dataset/export/detect` | 整图表盘框，class=`gauge`；含无表盘负样本 |
+| `pose` | `dataset/export/pose` | crop 域，7 关键点 + `kpt_shape: [7,3]` |
+| `obb` | `dataset/export/obb` | crop 域，`scale` / `center` / `pointer` |
+| `text` | `dataset/export/text` | crop 域，刻度与单位文本框，class=`text` |
+| `crnn` | `dataset/export/crnn` | 32×128 灰度条带 + 文本标签（含 `MPa/kPa`） |
 
 ### 4. 训练与验证
+
+训练增强参数集中在 `configs/train.yaml` 的 `tasks.<task>.augment`；`text` 不使用水平翻转，`obb/pose/text` 均使用 crop 域数据。
 
 ```bash
 # YOLO 任务
@@ -110,12 +112,15 @@ python main.py train --task pose --device cpu --epochs 500 --batch 8    # 关键
 python main.py train --task obb --device cuda                           # OBB检测
 python main.py train --task text --device xpu                           # 刻度文本框检测
 
-# CRNN 刻度识别
+# CRNN 刻度+单位识别（charset 已扩展为 0123456789.-MPakbr）
 python main.py train --task crnn --device cuda --epochs 500
 
 # 验证（默认权重：outputs/train/<task>/weights/best.pt）
 python main.py val --task pose --device xpu
 python main.py val --task crnn --device xpu
+
+# 分阶段评测：合成 val/ood + 真实 full/crops（真实数据只用已有阶段标签）
+python -m tools evaluate --split both --report outputs/eval/report.json
 ```
 
 ### 5. 推理
@@ -133,7 +138,7 @@ python -m tools infer --variant classical --input data/full/clock --output outpu
 
 ### 6. 权重导出
 
-导出的权重支持openvino、onnx等格式：
+导出的权重支持openvino、onnx等格式；不传 `--imgsz` 时按 `configs/infer.yaml` 对应阶段尺寸导出，并写入 `export_manifest.json`：
 
 ```bash
 # export to openvino

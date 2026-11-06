@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import time
 from pathlib import Path
@@ -131,7 +132,8 @@ def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
     q = sub.add_parser("export-weight", help="Export to ONNX/OpenVINO or other Ultralytics formats")
     q.add_argument("--weights", required=True)
     q.add_argument("--format", default="openvino", help="openvino, onnx, torchscript, engine, coreml, tflite, rknn, ...")
-    q.add_argument("--imgsz", type=int, default=640)
+    q.add_argument("--imgsz", type=int, default=None,
+                   help="Export size (default: configs/infer.yaml stage size, or 640)")
     q.add_argument("--device", default="cpu")
     q.add_argument("--name", default=None)
     q.add_argument("--conf-threshold", type=float, default=0.25)
@@ -203,6 +205,29 @@ def _crnn_items(root: Path, split: str) -> list[tuple[Path, str]]:
     return items
 
 
+def _augment_strip(image, augment: dict):
+    import cv2
+    import numpy as np
+
+    if augment.get("brightness"):
+        delta = float(augment["brightness"]) * 255.0
+        image = np.clip(image.astype(np.float32) + np.random.uniform(-delta, delta), 0, 255).astype(np.uint8)
+    if augment.get("contrast"):
+        factor = 1.0 + np.random.uniform(-float(augment["contrast"]), float(augment["contrast"]))
+        image = np.clip((image.astype(np.float32) - 127.0) * factor + 127.0, 0, 255).astype(np.uint8)
+    if augment.get("blur") and np.random.random() < float(augment["blur"]):
+        image = cv2.GaussianBlur(image, (0, 0), sigmaX=np.random.uniform(0.3, 1.2))
+    if augment.get("noise") and np.random.random() < float(augment["noise"]):
+        noise = np.random.normal(0.0, np.random.uniform(2.0, 10.0), image.shape)
+        image = np.clip(image.astype(np.float32) + noise, 0, 255).astype(np.uint8)
+    if augment.get("jpeg") and np.random.random() < float(augment["jpeg"]):
+        quality = int(np.random.randint(45, 90))
+        ok, buffer = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if ok:
+            image = cv2.imdecode(buffer, cv2.IMREAD_GRAYSCALE)
+    return image
+
+
 def _crnn_dataset_class():
     import cv2
     import numpy as np
@@ -210,11 +235,12 @@ def _crnn_dataset_class():
     from torch.utils.data import Dataset
 
     class StripDataset(Dataset):
-        def __init__(self, items, height: int, width: int, char_to_index: dict):
+        def __init__(self, items, height: int, width: int, char_to_index: dict, augment: dict | None = None):
             self.items = items
             self.height = height
             self.width = width
             self.char_to_index = char_to_index
+            self.augment = augment or {}
 
         def __len__(self):
             return len(self.items)
@@ -224,6 +250,8 @@ def _crnn_dataset_class():
             image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
             if image is None:
                 raise FileNotFoundError(f"cannot read strip: {path}")
+            if self.augment:
+                image = _augment_strip(image, self.augment)
             image = cv2.resize(image, (self.width, self.height))
             tensor = torch.from_numpy(image.astype(np.float32) / 255.0).unsqueeze(0)
             target = torch.tensor([self.char_to_index[char] for char in text], dtype=torch.long)
@@ -305,7 +333,8 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> None:
         raise SystemExit("no CRNN training strips found")
 
     Dataset = _crnn_dataset_class()
-    train_set = Dataset(train_items, input_height, input_width, char_to_index)
+    augment = defaults.get("augment") or {}
+    train_set = Dataset(train_items, input_height, input_width, char_to_index, augment=augment)
     val_path = root / "labels" / "val.txt"
     val_set = None
     if val_path.is_file():
@@ -316,7 +345,15 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> None:
 
     net = _crnn_net_class()()
     if args.model:
-        net.load_state_dict(torch.load(model_source(args.model), map_location="cpu"))
+        state = torch.load(model_source(args.model), map_location="cpu")
+        fc_weight = state.get("fc.weight") if isinstance(state, dict) else None
+        expected = len(charset) + 1
+        if fc_weight is not None and int(fc_weight.shape[0]) != expected:
+            raise SystemExit(
+                f"checkpoint charset mismatch: fc rows={fc_weight.shape[0]}, expected {expected}; "
+                "retrain without --model or use a checkpoint trained with the current charset"
+            )
+        net.load_state_dict(state)
     net.to(device)
     optimizer = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
@@ -409,12 +446,15 @@ def cmd_train(args: argparse.Namespace) -> None:
     task = trainer.task
     validate_training_dataset(data_yaml, task)
 
+    augment = defaults.get("augment") or {}
     degrees = args.degrees if args.degrees is not None else float(
-        defaults.get("degrees", 30.0 if task == "pose" else 180.0))
+        augment.get("degrees", defaults.get("degrees", 30.0 if task == "pose" else 180.0)))
     fliplr = args.fliplr if args.fliplr is not None else float(
-        defaults.get("fliplr", 0.0 if task == "pose" else 0.5))
-    hsv_v = float(pick_option(args.hsv_v, defaults, "hsv_v") or 0.4)
-    mixup = float(pick_option(args.mixup, defaults, "mixup") or 0.0)
+        augment.get("fliplr", defaults.get("fliplr", 0.0 if task == "pose" else 0.5)))
+    hsv_v = float(args.hsv_v if args.hsv_v is not None
+                  else augment.get("hsv_v", defaults.get("hsv_v") or 0.4))
+    mixup = float(args.mixup if args.mixup is not None
+                  else augment.get("mixup", defaults.get("mixup") or 0.0))
     lrf = float(pick_option(args.lrf, defaults, "lrf") or 0.01)
     amp_enabled = device != "xpu"
     plots_enabled = device != "xpu"
@@ -426,9 +466,15 @@ def cmd_train(args: argparse.Namespace) -> None:
     print(f"Params: Epochs={epochs}, Batch={batch}, Imgsz={imgsz}, Patience={patience}, "
           f"CosLR={args.cos_lr}, LRF={lrf}, Degrees={degrees}, Fliplr={fliplr}, "
           f"HSV-V={hsv_v}, Mixup={mixup}, AMP={amp_enabled}, Plots={plots_enabled}, Seed={seed}")
+    if augment:
+        print(f"Augment: {augment}")
     print("=" * 60)
 
     extra = {"fliplr": fliplr}
+    for key in ("scale", "translate", "perspective", "mosaic", "close_mosaic",
+                "erasing", "flipud", "hsv_h", "hsv_s", "copy_paste"):
+        if key in augment:
+            extra[key] = augment[key]
     if args.pose_weight is not None:
         extra["pose"] = args.pose_weight
     trainer.train(
@@ -538,6 +584,47 @@ def write_anylabeling_config(model, onnx_path: Path, name: str, conf_threshold: 
     return yaml_path
 
 
+def infer_export_imgsz(task: str, weights_path: Path, explicit: int | None) -> int:
+    """Use the inference config's per-stage size unless the user overrides it."""
+    if explicit:
+        return int(explicit)
+    from gauge.config import Config
+
+    cfg = Config.load("configs/infer.yaml")
+    posix = weights_path.as_posix()
+    if task == "detect" and "/text/" in posix:
+        return int(cfg.get("stages.scale.text_imgsz") or 640)
+    key = {"detect": "stages.detect.imgsz", "obb": "stages.obb.imgsz",
+           "pose": "stages.pose.imgsz"}.get(task)
+    return int((cfg.get(key) if key else None) or 640)
+
+
+def write_export_manifest(export_path: Path, weights_path: Path, task: str, imgsz: int) -> Path:
+    import datetime
+    import hashlib
+
+    digest = hashlib.sha256(weights_path.read_bytes()).hexdigest()
+    training_imgsz = None
+    args_path = weights_path.parent.parent / "args.yaml"
+    if args_path.is_file():
+        try:
+            training_imgsz = (yaml.safe_load(args_path.read_text(encoding="utf-8")) or {}).get("imgsz")
+        except Exception:
+            training_imgsz = None
+    target = export_path if export_path.is_dir() else export_path.parent
+    manifest_path = target / "export_manifest.json"
+    manifest_path.write_text(json.dumps({
+        "source_weights": str(weights_path),
+        "source_sha256": digest,
+        "task": task,
+        "format": "openvino" if export_path.is_dir() else export_path.suffix.lstrip("."),
+        "imgsz": int(imgsz),
+        "training_imgsz": training_imgsz,
+        "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }, ensure_ascii=False, indent=1), encoding="utf-8")
+    return manifest_path
+
+
 def cmd_export_weight(args: argparse.Namespace) -> None:
     from tqdm import tqdm
     from ultralytics import YOLO
@@ -546,21 +633,24 @@ def cmd_export_weight(args: argparse.Namespace) -> None:
     if not weights_path.exists():
         raise FileNotFoundError(f"Weight file not found: {weights_path}")
     start = time.perf_counter()
-    bar = tqdm(total=3, desc="export-weight", unit="stage")
+    bar = tqdm(total=4, desc="export-weight", unit="stage")
     bar.set_postfix_str("load")
     model = YOLO(str(weights_path))
     bar.write(f"loaded {weights_path} (task={model.task})")
     bar.update(1)
     name = sanitize_model_name(args.name or default_export_name(weights_path))
     classes_override = args.classes.split(",") if args.classes else None
-    bar.set_postfix_str(args.format)
-    export_path = Path(model.export(format=args.format, imgsz=args.imgsz, device=args.device, half=args.half, int8=args.int8, dynamic=args.dynamic, verbose=False))
+    imgsz = infer_export_imgsz(model.task, weights_path, args.imgsz)
+    bar.set_postfix_str(f"export imgsz={imgsz}")
+    export_path = Path(model.export(format=args.format, imgsz=imgsz, device=args.device, half=args.half, int8=args.int8, dynamic=args.dynamic, verbose=False))
     bar.update(1)
     bar.set_postfix_str("post")
     if args.format == "onnx":
         write_anylabeling_config(model, export_path, name, args.conf_threshold, args.max_det, classes_override)
+    manifest = write_export_manifest(export_path, weights_path, model.task, imgsz)
     bar.update(1)
     bar.close()
     if args.format != "onnx":
         print("[info] X-AnyLabeling config is only generated for ONNX")
-    print(f"Exported: {export_path} in {time.perf_counter() - start:.1f}s")
+    print(f"Exported: {export_path} (imgsz={imgsz}) in {time.perf_counter() - start:.1f}s")
+    print(f"Manifest: {manifest}")

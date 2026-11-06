@@ -44,12 +44,20 @@ class DialDetector:
         imgsz: int = 640,
         obb_conf: float | None = None,
         obb_imgsz: int | None = None,
+        iou: float = 0.5,
+        max_det: int = 30,
+        min_ratio: float = 0.02,
+        max_ratio: float = 0.80,
     ):
         from ultralytics import YOLO
 
         self.device = device
         self.det_conf = float(conf)
         self.det_imgsz = int(imgsz)
+        self.iou = float(iou)
+        self.max_det = int(max_det)
+        self.min_ratio = float(min_ratio)
+        self.max_ratio = float(max_ratio)
         self.obb_conf = float(obb_conf if obb_conf is not None else conf)
         self.obb_imgsz = int(obb_imgsz if obb_imgsz is not None else imgsz)
         self.det = YOLO(str(det_weights), task="detect")
@@ -57,21 +65,28 @@ class DialDetector:
 
     def detect(self, image: np.ndarray) -> list[DialDetection]:
         results = self.det.predict(
-            image, device=self.device, conf=self.det_conf, imgsz=self.det_imgsz, verbose=False
+            image, device=self.device, conf=self.det_conf, imgsz=self.det_imgsz,
+            iou=self.iou, max_det=self.max_det, verbose=False,
         )
         dets: list[DialDetection] = []
         r = results[0]
         if r.boxes is None:
             return dets
         h, w = image.shape[:2]
+        longest = float(max(h, w))
         for xyxy, conf in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()):
             x1, y1, x2, y2 = xyxy
+            ratio = max(float(x2 - x1), float(y2 - y1)) / longest
+            if not (self.min_ratio <= ratio <= self.max_ratio):
+                continue
             pad_x = (x2 - x1) * 0.02
             pad_y = (y2 - y1) * 0.02
             x1 = int(max(0, x1 - pad_x))
             y1 = int(max(0, y1 - pad_y))
             x2 = int(min(w, x2 + pad_x))
             y2 = int(min(h, y2 + pad_y))
+            if x2 - x1 < 8 or y2 - y1 < 8:
+                continue
             crop = image[y1:y2, x1:x2].copy()
             dets.append(DialDetection(bbox=np.array([x1, y1, x2, y2]), conf=float(conf), crop=crop))
         return dets

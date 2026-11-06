@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 
-from tools import check, dataset, inference, training
+from tools import check, dataset, degrade, evaluate, inference, synth_assets, training
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -13,10 +13,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     dataset.add_export_labels_parser(sub)
+    synth_assets.add_parser(sub)
+    degrade.add_parser(sub)
     training.add_train_parser(sub)
     training.add_val_parser(sub)
     training.add_export_weight_parser(sub)
     inference.add_infer_parser(sub)
+    evaluate.add_parser(sub)
     check.add_verify_parser(sub)
     return parser
 

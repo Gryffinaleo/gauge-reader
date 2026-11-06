@@ -1,6 +1,8 @@
 """Blender scene setup: render settings, world lighting and the backdrop wall."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import bpy
 from mathutils import Vector
 
@@ -118,7 +120,44 @@ def setup_world(asset_root: Path, rng) -> None:
     bpy.context.scene.world = world
 
 
-def add_wall(rng) -> None:
+def _texture_files(asset_root: Path) -> list:
+    """Metal/plastic PBR colour maps shipped in ``dataset/blender_project``."""
+    root = Path(asset_root) / "blender_project"
+    files = []
+    for pattern in ("Metal*", "Plastic*"):
+        for directory in sorted(root.glob(pattern)):
+            files.extend(sorted(directory.glob("*Color*.jpg")))
+            files.extend(sorted(directory.glob("*Color*.png")))
+    return files
+
+
+def _textured_material(name: str, image_path: Path, rng):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(str(image_path), check_existing=True)
+    coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    scale = rng.uniform(0.6, 2.5)
+    mapping.inputs["Scale"].default_value = (scale, scale, scale)
+    nt.links.new(coord.outputs["Generated"], mapping.inputs["Vector"])
+    nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    roughness = rng.uniform(0.35, 0.9)
+    bsdf.inputs["Roughness"].default_value = roughness
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    return mat
+
+
+def add_wall(rng, asset_root: Path | None = None, cfg: dict | None = None) -> None:
+    cfg = cfg or {}
+    clutter_cfg = cfg.get("clutter") or {}
+    wall_texture_prob = float(clutter_cfg.get("wall_texture_prob", 0.0))
+    textures = _texture_files(asset_root) if asset_root is not None else []
     mesh = bpy.data.meshes.new(f"{GEN_PREFIX}wall_mesh")
     size = 60.0
     verts = [(-size, -size, 0), (size, -size, 0), (size, size, 0), (-size, size, 0)]
@@ -127,11 +166,49 @@ def add_wall(rng) -> None:
     obj = bpy.data.objects.new(f"{GEN_PREFIX}wall", mesh)
     link(obj)
     obj.location = Vector((0.0, 0.0, -0.62))
-    mat = bpy.data.materials.new(f"{GEN_PREFIX}wall_mat")
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf is not None:
-        tone = rng.uniform(0.18, 0.65)
-        bsdf.inputs["Base Color"].default_value = (tone, tone, tone * rng.uniform(0.9, 1.0), 1.0)
-        bsdf.inputs["Roughness"].default_value = rng.uniform(0.4, 0.95)
+    if textures and rng.random() < wall_texture_prob:
+        mat = _textured_material(f"{GEN_PREFIX}wall_tex", rng.choice(textures), rng)
+    else:
+        mat = bpy.data.materials.new(f"{GEN_PREFIX}wall_mat")
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            tone = rng.uniform(0.18, 0.65)
+            bsdf.inputs["Base Color"].default_value = (tone, tone, tone * rng.uniform(0.9, 1.0), 1.0)
+            bsdf.inputs["Roughness"].default_value = rng.uniform(0.4, 0.95)
     obj.data.materials.append(mat)
+
+
+def add_clutter(asset_root: Path, rng, cfg: dict | None = None) -> None:
+    """Add small textured props on the wall to mimic industrial backgrounds."""
+    cfg = cfg or {}
+    clutter_cfg = cfg.get("clutter") or {}
+    textures = _texture_files(asset_root)
+    if not textures:
+        return
+    lo, hi = clutter_cfg.get("props_range", [1, 3])
+    count = rng.randint(int(lo), int(hi))
+    for index in range(count):
+        width = rng.uniform(0.25, 0.85)
+        height = rng.uniform(0.25, 0.85)
+        depth = rng.uniform(0.05, 0.20)
+        # Slightly in front of the wall but behind every gauge, so props fill the
+        # background without ever occluding a dial (no occlusion by design).
+        x = rng.uniform(-3.2, 3.2)
+        y = rng.uniform(-1.4, 1.4)
+        mesh = bpy.data.meshes.new(f"{GEN_PREFIX}prop{index}_mesh")
+        verts = [
+            (-width / 2, -height / 2, -depth / 2), (width / 2, -height / 2, -depth / 2),
+            (width / 2, height / 2, -depth / 2), (-width / 2, height / 2, -depth / 2),
+            (-width / 2, -height / 2, depth / 2), (width / 2, -height / 2, depth / 2),
+            (width / 2, height / 2, depth / 2), (-width / 2, height / 2, depth / 2),
+        ]
+        faces = [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]
+        mesh.from_pydata(verts, [], faces)
+        mesh.update()
+        obj = bpy.data.objects.new(f"{GEN_PREFIX}prop{index}", mesh)
+        link(obj)
+        obj.location = Vector((x, y, -0.60))
+        obj.data.materials.append(
+            _textured_material(f"{GEN_PREFIX}prop{index}_mat", rng.choice(textures), rng)
+        )

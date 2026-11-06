@@ -9,13 +9,14 @@ import numpy as np
 
 from gauge.config import pick_entry, registry_marks
 from gauge.core.imageio import fit_strip
-from gauge.core.polar import angle_diff_deg, atan2_math, normalize_deg, unwrap_ring
+from gauge.core.polar import angle_diff_deg, unwrap_ring
 from gauge.core.types import SOURCE_CRNN, SOURCE_REGISTRY, ScaleMark
 
 logger = logging.getLogger(__name__)
 
-CHARSET = "0123456789.-"
+CHARSET = "0123456789.-MPakbr"
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_UNIT_MAP = {"mpa": "MPa", "kpa": "kPa", "bar": "bar"}
 _MAX_TEXT_LEN = 6
 _MAX_VALUE = 1e4
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -78,8 +79,16 @@ class CrnnRecognizer:
             return self._net
         import torch
 
+        state = torch.load(self.weights, map_location="cpu")
+        expected = len(CHARSET) + 1
+        fc_weight = state.get("fc.weight") if isinstance(state, dict) else None
+        if fc_weight is not None and int(fc_weight.shape[0]) != expected:
+            raise RuntimeError(
+                f"CRNN checkpoint charset mismatch: fc rows={fc_weight.shape[0]}, "
+                f"expected {expected}; retrain with the current charset ({CHARSET})"
+            )
         net = _crnn_net_class()()
-        net.load_state_dict(torch.load(self.weights, map_location="cpu"))
+        net.load_state_dict(state)
         net.to(self.device).eval()
         self._net, self._torch = net, torch
         return net
@@ -197,44 +206,75 @@ def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], l
     return patches, angles
 
 def _yolo_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], list[float]]:
+    from gauge.stages.geometry import angle_of_point
+
     model = _get_text_model(cfg)
-    results = model.predict(
-        crop, device=cfg.get("device"),
-        conf=float(cfg.get("stages.scale.text_conf")),
-        imgsz=int(cfg.get("stages.scale.text_imgsz")),
-        verbose=False,
-    )
-    boxes = results[0].boxes
+    base_imgsz = int(cfg.get("stages.scale.text_imgsz"))
+    scales = cfg.get("stages.scale.text_multi_scale") or [1.0]
+    if not str(cfg.get("stages.scale.text_weights", "")).lower().endswith(".pt"):
+        # OpenVINO/ONNX exports have a fixed input size, so multi-scale retries are torch-only.
+        scales = [1.0]
+    boxes = None
+    for factor in scales:
+        results = model.predict(
+            crop, device=cfg.get("device"),
+            conf=float(cfg.get("stages.scale.text_conf")),
+            imgsz=max(320, int(round(base_imgsz * float(factor)))),
+            verbose=False,
+        )
+        candidate = results[0].boxes
+        if candidate is not None and len(candidate) > 0:
+            boxes = candidate
+            break
     if boxes is None:
         return [], []
     height, width = crop.shape[:2]
-    cx, cy = geometry.center
+    ring_in = float(cfg.get("stages.scale.text_ring_in", 0.35))
+    ring_out = float(cfg.get("stages.scale.text_ring_out", 1.05))
     patches, angles = [], []
-    for (x1, y1, x2, y2), _conf in zip(boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy()):
-        pad = max(1.0, (y2 - y1) * 0.12)
+    for (x1, y1, x2, y2) in boxes.xyxy.cpu().numpy():
+        bw, bh = float(x2 - x1), float(y2 - y1)
+        if bw < 3 or bh < 3:
+            continue
+        center_x, center_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        distance = float(np.hypot(center_x - geometry.center[0], center_y - geometry.center[1]))
+        if not (ring_in * geometry.radius <= distance <= ring_out * geometry.radius):
+            continue
+        if max(bw, bh) > max(24.0, geometry.radius * 0.40):
+            continue
+        pad = max(1.0, bh * 0.12)
         tx1, ty1 = int(max(0, x1 - pad)), int(max(0, y1 - pad))
         tx2, ty2 = int(min(width, x2 + pad)), int(min(height, y2 + pad))
         if tx2 - tx1 < 3 or ty2 - ty1 < 3:
             continue
         patches.append(crop[ty1:ty2, tx1:tx2].copy())
-        angles.append(normalize_deg(atan2_math((y1 + y2) / 2.0 - cy, (x1 + x2) / 2.0 - cx)))
+        angles.append(angle_of_point(geometry, (center_x, center_y)))
     return patches, angles
 
-def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
+def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> tuple[list[ScaleMark], str | None]:
     recognizer = _get_recognizer(cfg)
     if cfg.get("stages.scale.detector", "yolo") == "yolo":
         patches, angles = _yolo_patches(crop, geometry, cfg)
     else:
         patches, angles = _polar_patches(crop, geometry, cfg)
     if not patches:
-        return []
+        return [], None
 
     min_conf = float(cfg.get("stages.scale.min_conf"))
     tol = _pairing_tol(geometry)
     marks = []
+    unit = None
+    unit_conf = -1.0
     for (text, conf), theta in zip(recognizer.recognize(patches), angles):
         text = _normalize_text(text.strip())
-        if conf < min_conf or not _NUM_RE.match(text) or len(text) > _MAX_TEXT_LEN:
+        if conf < min_conf or len(text) > _MAX_TEXT_LEN:
+            continue
+        canonical = _UNIT_MAP.get(text.lower())
+        if canonical is not None:
+            if conf > unit_conf:
+                unit, unit_conf = canonical, conf
+            continue
+        if not _NUM_RE.match(text):
             continue
         if abs(float(text)) > _MAX_VALUE:
             continue
@@ -251,14 +291,15 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> list[ScaleMark]:
             if abs(angle_diff_deg(mark.angle_deg, nearest.angle_deg)) <= tol:
                 mark.angle_deg = nearest.angle_deg
     kept.sort(key=lambda m: m.angle_deg)
-    return kept
+    return kept, unit
 
-def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[ScaleMark], str]:
-    """Return (marks, source); source is "crnn", "registry" or "none"."""
+def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[ScaleMark], str, str | None]:
+    """Return (marks, source, unit); source is "crnn", "registry" or "none"."""
     mode = cfg.get("stages.calibration.scale_source")
     engine = cfg.get("stages.scale.engine")
     marks: list[ScaleMark] = []
     source = "none"
+    unit = None
 
     if engine == SOURCE_CRNN and mode in ("auto", SOURCE_CRNN):
         missing = [path for path in _required_weights(cfg) if not path.exists()]
@@ -267,7 +308,7 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[S
                 raise FileNotFoundError(f"Weight not found：{missing[0]}")
             logger.info("Weight not found, changed to reference values: %s", missing[0])
         else:
-            marks = _recognize_scale_marks(crop, geometry, cfg)
+            marks, unit = _recognize_scale_marks(crop, geometry, cfg)
             if marks:
                 source = SOURCE_CRNN
 
@@ -276,4 +317,4 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[S
         if entry:
             marks = registry_marks(entry)
             source = SOURCE_REGISTRY
-    return marks, source
+    return marks, source, unit

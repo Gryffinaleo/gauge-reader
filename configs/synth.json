@@ -636,9 +636,10 @@
  "jpeg_quality": 92,
  "threads": 4,
  "view_angle": {
-  "frontal": 0.5,
-  "small": 0.35,
-  "medium": 0.15,
+  "frontal": 0.45,
+  "small": 0.28,
+  "medium": 0.17,
+  "large": 0.1,
   "small_range": [
    5.0,
    10.0
@@ -646,12 +647,16 @@
   "medium_range": [
    10.0,
    20.0
+  ],
+  "large_range": [
+   20.0,
+   40.0
   ]
  },
- "max_instance_view_angle": 22.0,
+ "max_instance_view_angle": 45.0,
  "camera_roll_deg": [
-  -12.0,
-  12.0
+  -20.0,
+  20.0
  ],
  "instance_roll_deg": [
   -8.0,
@@ -663,8 +668,17 @@
   "3": 0.1
  },
  "dial_ratio": [
-  0.35,
+  0.3,
   0.55
+ ],
+ "wide_ratio": [
+  0.06,
+  0.25
+ ],
+ "wide_prob": 0.55,
+ "ratio_bounds": [
+  0.06,
+  0.62
  ],
  "min_gauge_gap_px": 12.0,
  "wall_prob": 0.5,
@@ -673,9 +687,40 @@
   0.14
  ],
  "font_pool": 8,
+ "units": {
+  "MPa": 0.7,
+  "kPa": 0.3
+ },
+ "unit_text_size": [
+  0.06,
+  0.09
+ ],
+ "degradation": {
+  "blur": 0.25,
+  "motion_blur": 0.15,
+  "noise": 0.3,
+  "jpeg": 0.5,
+  "exposure": 0.35,
+  "glare": 0.25,
+  "vignette": 0.2
+ },
+ "clutter": {
+  "wall_texture_prob": 0.5,
+  "props_prob": 0.4,
+  "props_range": [
+   1,
+   3
+  ]
+ },
+ "negative_prob": 0.05,
+ "ood": {
+  "degradation_boost": 1.5,
+  "view_angle_boost": 10.0
+ },
  "splits": {
-  "train": 0.9,
-  "val": 0.1
+  "train": 0.85,
+  "val": 0.1,
+  "ood": 0.05
  },
  "start_seed": 0,
  "count": 200

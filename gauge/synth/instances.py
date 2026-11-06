@@ -27,6 +27,8 @@ class Instance:
         self.pointer = pointer
         self.roll = roll
         self.spec = None
+        self.unit = "MPa"
+        self.unit_text = None
         self.read_frac = 0.5
         self.texts: list = []
         self.tick_objects: list = []
@@ -68,6 +70,7 @@ def spawn_instance(idx: int, xy, roll_deg: float, material_root: Path, rng, font
             pointer_candidates.append(dup)
 
     randomize_dial_face(dial, material_root, rng)
+    randomize_case(objs, rng)
 
     chosen = rng.randrange(len(pointer_candidates))
     for i, ptr in enumerate(pointer_candidates):
@@ -97,9 +100,14 @@ def randomize_dial_face(dial, material_root: Path, rng) -> None:
         return
     nodes = mat.node_tree.nodes
     image_node = nodes.get("biaopan_image")
-    texture = material_root / "blender_project" / "dial_texture" / "biaopan_text_pressure.png"
-    if image_node is not None and texture.exists():
-        image_node.image = bpy.data.images.load(str(texture), check_existing=True)
+    texture_dir = material_root / "blender_project" / "dial_texture"
+    repo_root = Path(__file__).resolve().parents[2]
+    clean_textures = []
+    for directory in (repo_root / "outputs" / "synth_assets" / "dial_texture", texture_dir):
+        clean_textures.extend(sorted(directory.glob("*_clean.png")))
+    textures = clean_textures or sorted(texture_dir.glob("biaopan_text_*.png"))
+    if image_node is not None and textures:
+        image_node.image = bpy.data.images.load(str(rng.choice(textures)), check_existing=True)
     decal_map = nodes.get("decal_map")
     if decal_map is not None:
         decal_map.inputs["Scale"].default_value = (rng.uniform(0.2, 0.8), rng.uniform(0.2, 0.8), 1.0)
@@ -113,6 +121,39 @@ def randomize_dial_face(dial, material_root: Path, rng) -> None:
             elements[1].position, elements[1].color = 1.0, color
 
 
+def _principled(mat):
+    for node in mat.node_tree.nodes:
+        if node.type == "BSDF_PRINCIPLED":
+            return node
+    return None
+
+
+def randomize_case(objs: list, rng) -> None:
+    """Tint/roughen the metal case so appearance is not tied to one material."""
+    for obj in objs:
+        if "waike" not in obj.name or not obj.data or not obj.data.materials:
+            continue
+        mat = obj.data.materials[0]
+        if mat.users > 1:
+            mat = mat.copy()
+            obj.data.materials[0] = mat
+        if not mat.use_nodes:
+            continue
+        bsdf = _principled(mat)
+        if bsdf is None:
+            continue
+        tone = rng.uniform(0.35, 0.85)
+        base = bsdf.inputs.get("Base Color")
+        if base is not None:
+            base.default_value = (tone, tone * rng.uniform(0.95, 1.0), tone * rng.uniform(0.92, 1.0), 1.0)
+        roughness = bsdf.inputs.get("Roughness")
+        if roughness is not None:
+            roughness.default_value = rng.uniform(0.25, 0.75)
+        metallic = bsdf.inputs.get("Metallic")
+        if metallic is not None:
+            metallic.default_value = rng.uniform(0.5, 1.0)
+
+
 def randomize_glass(inst: Instance, rng) -> None:
     for obj in inst.objs:
         if "boli_waike" not in obj.name or not obj.data.materials:
@@ -124,11 +165,19 @@ def randomize_glass(inst: Instance, rng) -> None:
         ramp = mat.node_tree.nodes.get("dial_color_ramp")
         if ramp is None:
             continue
-        factor = rng.uniform(0.55, 0.85)
+        factor = rng.uniform(0.45, 0.90)
         elements = ramp.color_ramp.elements
         if len(elements) >= 2:
             elements[0].position, elements[0].color = factor, (0.0, 0.0, 0.0, 1.0)
             elements[1].position, elements[1].color = 1.0, (1.0, 1.0, 1.0, 1.0)
+        bsdf = _principled(mat)
+        if bsdf is not None:
+            roughness = bsdf.inputs.get("Roughness")
+            if roughness is not None:
+                roughness.default_value = rng.uniform(0.0, 0.25)
+            ior = bsdf.inputs.get("IOR")
+            if ior is not None:
+                ior.default_value = rng.uniform(1.35, 1.60)
         if os.environ.get("SYNTH_HIDE_GLASS"):
             obj.hide_render = True
 

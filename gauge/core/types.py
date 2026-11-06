@@ -39,6 +39,8 @@ class DialGeometry:
     ticks: list = field(default_factory=list)
     method: str = ""
     n_inliers: int = 0
+    ellipse: tuple | None = None
+
 
 @dataclass
 class ScaleMark:
@@ -50,12 +52,14 @@ class ScaleMark:
     conf: float = 1.0
     role: str = "value"
 
+
 @dataclass
 class PointerPose:
     angle_deg: float
     tip: tuple | None = None
     tail: tuple | None = None
     method: str = ""
+    conf: float = 1.0
 
 @dataclass
 class Calibration:

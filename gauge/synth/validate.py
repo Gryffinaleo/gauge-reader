@@ -70,15 +70,28 @@ def validate_annotation(record: dict, image_path: Path) -> list[str]:
     for field in ("scene_id", "split", "source", "variant", "seed", "git_commit"):
         if field not in record:
             errors.append(f"missing scene field {field!r}")
-    if record.get("split") not in {"train", "val"}:
-        errors.append(f"split must be train|val, got {record.get('split')!r}")
+    if record.get("split") not in {"train", "val", "ood"}:
+        errors.append(f"split must be train|val|ood, got {record.get('split')!r}")
     width = record.get("width")
     height = record.get("height")
     if not (_is_number(width) and _is_number(height) and width > 0 and height > 0):
         errors.append("width/height must be positive numbers")
     gauges = record.get("gauges")
-    if not (isinstance(gauges, list) and gauges):
-        errors.append("gauges must be a non-empty list")
+    if not isinstance(gauges, list):
+        errors.append("gauges must be a list")
+        return errors
+    if not gauges and record.get("source") != "synth-negative":
+        errors.append("gauges must be a non-empty list (except synth-negative scenes)")
+        return errors
+    if not gauges:
+        if not image_path.exists():
+            errors.append(f"image missing: {image_path}")
+        else:
+            size = jpeg_size(image_path)
+            if size is None:
+                errors.append(f"image is not a readable JPEG: {image_path}")
+            elif _is_number(width) and _is_number(height) and size != (int(width), int(height)):
+                errors.append(f"image size {size} != annotation size {(int(width), int(height))}")
         return errors
 
     for gauge_index, gauge in enumerate(gauges):
@@ -86,6 +99,21 @@ def validate_annotation(record: dict, image_path: Path) -> list[str]:
         if not isinstance(gauge, dict):
             errors.append(f"{prefix} must be an object")
             continue
+        unit = gauge.get("unit")
+        if not (isinstance(unit, str) and unit):
+            errors.append(f"{prefix}.unit must be a non-empty string")
+        unit_text = gauge.get("unit_text")
+        if unit_text is not None:
+            if not isinstance(unit_text, dict):
+                errors.append(f"{prefix}.unit_text must be an object")
+            else:
+                if unit_text.get("content") != unit:
+                    errors.append(f"{prefix}.unit_text.content must equal gauge unit")
+                if unit_text.get("role") != "unit":
+                    errors.append(f"{prefix}.unit_text.role must be 'unit'")
+                bbox = unit_text.get("bbox")
+                if not (isinstance(bbox, list) and len(bbox) == 4 and all(_is_number(v) for v in bbox)):
+                    errors.append(f"{prefix}.unit_text.bbox must be four numbers")
         bbox = gauge.get("bbox_2d")
         if not (isinstance(bbox, list) and len(bbox) == 4 and all(_is_number(v) for v in bbox)):
             errors.append(f"{prefix}.bbox_2d must be [x, y, w, h]")
