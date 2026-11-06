@@ -40,12 +40,10 @@ DEFAULTS: dict = {
     "camera_roll_deg": [-20.0, 20.0],
     "instance_roll_deg": [-8.0, 8.0],
     "n_gauges": {"1": 0.60, "2": 0.30, "3": 0.10},
-    "dial_ratio": [0.30, 0.55],
-    "wide_ratio": [0.06, 0.25],
-    "wide_prob": 0.55,
-    "ratio_bounds": [0.06, 0.62],
+    "dial_ratio": [0.35, 0.55],
     "min_gauge_gap_px": 12.0,
     "wall_prob": 0.5,
+    "wall_texture_prob": 0.5,
     "text_size": [0.10, 0.14],
     "font_pool": 8,
     "units": {"MPa": 0.7, "kPa": 0.3},
@@ -59,7 +57,6 @@ DEFAULTS: dict = {
         "glare": 0.25,
         "vignette": 0.20,
     },
-    "clutter": {"wall_texture_prob": 0.50, "props_prob": 0.40, "props_range": [1, 3]},
     "negative_prob": 0.05,
     "ood": {"degradation_boost": 1.5, "view_angle_boost": 10.0},
     "splits": {"train": 0.85, "val": 0.10, "ood": 0.05},
@@ -141,14 +138,6 @@ def _validate(cfg: dict) -> None:
         raise ValueError("units must be a mapping of unit -> non-negative weight")
     if sum(float(v) for v in units.values()) <= 0:
         raise ValueError("units weights must sum to a positive value")
-    wide_lo, wide_hi = cfg.get("wide_ratio", [0.07, 0.22])
-    normal_lo, normal_hi = cfg.get("dial_ratio", [0.35, 0.55])
-    bound_lo, bound_hi = cfg.get("ratio_bounds", [0.07, 0.62])
-    for label, (lo, hi) in {"wide_ratio": (wide_lo, wide_hi),
-                            "dial_ratio": (normal_lo, normal_hi),
-                            "ratio_bounds": (bound_lo, bound_hi)}.items():
-        if not 0 < float(lo) < float(hi) <= 1.0:
-            raise ValueError(f"{label} must satisfy 0 < lo < hi <= 1, got {lo}..{hi}")
     degradation = cfg.get("degradation") or {}
     for name, value in degradation.items():
         if not 0.0 <= float(value) <= 1.0:

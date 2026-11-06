@@ -113,7 +113,6 @@ def solve_camera(cfg: dict, instances: list, cam, rng, ratio_range=None, extent=
     target = Vector((0.0, 0.0, 0.0))
     ratio_range = ratio_range or cfg.get("dial_ratio", [0.35, 0.55])
     target_ratio = rng.uniform(*ratio_range)
-    ratio_lo, ratio_hi = cfg.get("ratio_bounds", [0.07, 0.62])
     min_gap = float(cfg.get("min_gauge_gap_px", 12.0))
 
     f_px = (width / 2.0) / math.tan(float(cam.data.angle) / 2.0)
@@ -135,7 +134,7 @@ def solve_camera(cfg: dict, instances: list, cam, rng, ratio_range=None, extent=
         ok = (
             info["min_inside"] >= 0.999
             and info["min_gap"] >= min_gap
-            and ratio_lo <= info["mean_ratio"] <= ratio_hi
+            and 0.21 <= info["mean_ratio"] <= 0.62
         )
         if ok:
             info["view_angle"] = view_angle

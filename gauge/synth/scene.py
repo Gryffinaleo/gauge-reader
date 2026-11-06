@@ -155,8 +155,7 @@ def _textured_material(name: str, image_path: Path, rng):
 
 def add_wall(rng, asset_root: Path | None = None, cfg: dict | None = None) -> None:
     cfg = cfg or {}
-    clutter_cfg = cfg.get("clutter") or {}
-    wall_texture_prob = float(clutter_cfg.get("wall_texture_prob", 0.0))
+    wall_texture_prob = float(cfg.get("wall_texture_prob", 0.0))
     textures = _texture_files(asset_root) if asset_root is not None else []
     mesh = bpy.data.meshes.new(f"{GEN_PREFIX}wall_mesh")
     size = 60.0
@@ -177,38 +176,3 @@ def add_wall(rng, asset_root: Path | None = None, cfg: dict | None = None) -> No
             bsdf.inputs["Base Color"].default_value = (tone, tone, tone * rng.uniform(0.9, 1.0), 1.0)
             bsdf.inputs["Roughness"].default_value = rng.uniform(0.4, 0.95)
     obj.data.materials.append(mat)
-
-
-def add_clutter(asset_root: Path, rng, cfg: dict | None = None) -> None:
-    """Add small textured props on the wall to mimic industrial backgrounds."""
-    cfg = cfg or {}
-    clutter_cfg = cfg.get("clutter") or {}
-    textures = _texture_files(asset_root)
-    if not textures:
-        return
-    lo, hi = clutter_cfg.get("props_range", [1, 3])
-    count = rng.randint(int(lo), int(hi))
-    for index in range(count):
-        width = rng.uniform(0.25, 0.85)
-        height = rng.uniform(0.25, 0.85)
-        depth = rng.uniform(0.05, 0.20)
-        # Slightly in front of the wall but behind every gauge, so props fill the
-        # background without ever occluding a dial (no occlusion by design).
-        x = rng.uniform(-3.2, 3.2)
-        y = rng.uniform(-1.4, 1.4)
-        mesh = bpy.data.meshes.new(f"{GEN_PREFIX}prop{index}_mesh")
-        verts = [
-            (-width / 2, -height / 2, -depth / 2), (width / 2, -height / 2, -depth / 2),
-            (width / 2, height / 2, -depth / 2), (-width / 2, height / 2, -depth / 2),
-            (-width / 2, -height / 2, depth / 2), (width / 2, -height / 2, depth / 2),
-            (width / 2, height / 2, depth / 2), (-width / 2, height / 2, depth / 2),
-        ]
-        faces = [(0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]
-        mesh.from_pydata(verts, [], faces)
-        mesh.update()
-        obj = bpy.data.objects.new(f"{GEN_PREFIX}prop{index}", mesh)
-        link(obj)
-        obj.location = Vector((x, y, -0.60))
-        obj.data.materials.append(
-            _textured_material(f"{GEN_PREFIX}prop{index}_mat", rng.choice(textures), rng)
-        )
