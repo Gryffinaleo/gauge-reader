@@ -43,6 +43,7 @@ Usage: bash build_dataset.sh [options]
   --image IMAGE      Blender image (default: docker.m.daocloud.io/linuxserver/blender:4.1.1)
                      (container engines only)
   --git-commit SHA   commit recorded in annotations (default: current HEAD)
+  --python PATH      host Python with cv2/pyyaml/numpy/tqdm (default: auto-detect)
   --no-validate      skip dataset validation
   -h, --help         show this help
 
@@ -65,6 +66,7 @@ while [[ $# -gt 0 ]]; do
     --blender) BLENDER_BIN="$2"; shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --git-commit) GIT_COMMIT="$2"; shift 2 ;;
+    --python) PYTHON_OPT="$2"; shift 2 ;;
     --no-validate) DO_VALIDATE=0; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage; exit 2 ;;
@@ -80,18 +82,50 @@ case "$DEVICE" in
 esac
 
 # ---------------------------------------------------------------- prerequisites
+# The host Python runs the asset-preparation and photo-degradation stages, so it
+# must have the project's data dependencies (not just be importable).
+HOST_PY_DEPS='import cv2, yaml, numpy, tqdm'
+
+host_python_ok() {
+  "$1" -c "$HOST_PY_DEPS" >/dev/null 2>&1
+}
+
 find_python() {
   local candidate
-  if [[ -n "${PYTHON:-}" ]] && "$PYTHON" -c 'import sys' >/dev/null 2>&1; then
-    printf '%s' "$PYTHON"; return 0
+  if [[ -n "${PYTHON_OPT:-}" ]]; then
+    if ! command -v "$PYTHON_OPT" >/dev/null 2>&1 && [[ ! -x "$PYTHON_OPT" ]]; then
+      die "--python '$PYTHON_OPT' is not executable"
+    fi
+    host_python_ok "$PYTHON_OPT" \
+      || die "--python '$PYTHON_OPT' is missing host dependencies (cv2/pyyaml/numpy/tqdm)"
+    printf '%s' "$PYTHON_OPT"
+    return 0
   fi
-  for candidate in python3 python py \
-    "/c/Users/WilliamWu/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe"; do
-    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys' >/dev/null 2>&1; then
-      printf '%s' "$candidate"; return 0
+  if [[ -n "${PYTHON:-}" ]]; then
+    host_python_ok "$PYTHON" \
+      || die "PYTHON='$PYTHON' is missing host dependencies (cv2/pyyaml/numpy/tqdm); activate the gauge-reader environment or pass --python"
+    printf '%s' "$PYTHON"
+    return 0
+  fi
+  # Prefer the activated conda environment, then "python". "python3" may resolve
+  # to a different interpreter without opencv in Git Bash/UCRT64.
+  local candidates=(python python3 py)
+  if [[ -n "${CONDA_PREFIX:-}" ]]; then
+    candidates=("$CONDA_PREFIX/python.exe" "$CONDA_PREFIX/python" "${candidates[@]}")
+  fi
+  candidates+=("/c/Users/WilliamWu/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe")
+  for candidate in "${candidates[@]}"; do
+    if [[ "$candidate" == /* ]]; then
+      [[ -x "$candidate" ]] || continue
+    else
+      command -v "$candidate" >/dev/null 2>&1 || continue
+    fi
+    if host_python_ok "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
     fi
   done
-  return 1
+  die "no Python with cv2/pyyaml/numpy/tqdm found; activate the project environment or pass --python /path/to/python"
 }
 
 # Resolve an engine by name, then by common install locations. Windows terminals
@@ -174,7 +208,8 @@ else
 fi
 [[ "$ENGINE" == "blender" ]] && CONTAINER_MODE=0
 
-PY="$(find_python || true)"
+PY="$(find_python)"
+log "host python: $PY"
 
 # Resolve the host path mounted at /work. WSLc needs the Windows form (E:\...);
 # Docker Desktop accepts it too, and Linux/macOS use $PWD.
