@@ -65,6 +65,39 @@ def _check_obb8(value, label: str, errors: list[str]) -> None:
         errors.append(f"{label} must be 8 numbers")
 
 
+def _matrix_inverse(matrix) -> list[list[float]] | None:
+    """Inverse of a 3x3 homography, or None when the matrix is not usable."""
+    if not (isinstance(matrix, list) and len(matrix) == 3
+            and all(isinstance(row, list) and len(row) == 3 for row in matrix)):
+        return None
+    (a, b, c), (d, e, f), (g, h, i) = matrix
+    det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    if abs(float(det)) < 1e-12:
+        return None
+    return [
+        [(e * i - f * h) / det, -(b * i - c * h) / det, (b * f - c * e) / det],
+        [-(d * i - f * g) / det, (a * i - c * g) / det, -(a * f - c * d) / det],
+        [(d * h - e * g) / det, -(a * h - b * g) / det, (a * e - b * d) / det],
+    ]
+
+
+def _unproject(matrix, point) -> tuple[float, float] | None:
+    """Map an image point back to the dial plane with an inverse homography."""
+    if matrix is None or not (isinstance(point, list) and len(point) == 2
+                              and all(_is_number(v) for v in point)):
+        return None
+    x, y = float(point[0]), float(point[1])
+    w = matrix[2][0] * x + matrix[2][1] * y + matrix[2][2]
+    if abs(w) < 1e-12:
+        return None
+    return ((matrix[0][0] * x + matrix[0][1] * y + matrix[0][2]) / w,
+            (matrix[1][0] * x + matrix[1][1] * y + matrix[1][2]) / w)
+
+
+def _dial_angle(point) -> float:
+    return math.degrees(math.atan2(float(point[1]), float(point[0]))) % 360.0
+
+
 def validate_annotation(record: dict, image_path: Path) -> list[str]:
     errors: list[str] = []
     for field in ("scene_id", "split", "source", "variant", "seed", "git_commit"):
@@ -170,17 +203,28 @@ def validate_annotation(record: dict, image_path: Path) -> list[str]:
                 errors.append(f"{arc_prefix}.unit must be a non-empty string")
             span = arc.get("span_deg")
             start, end = arc.get("angle_start_deg"), arc.get("angle_end_deg")
+            ticks = arc.get("ticks") if isinstance(arc.get("ticks"), list) else None
             if not (_is_number(span) and 60.0 <= span <= 360.0):
                 errors.append(f"{arc_prefix}.span_deg out of range")
             if not (_is_number(start) and _is_number(end)):
                 errors.append(f"{arc_prefix} angles must be numeric")
             elif _is_number(span):
-                measured = (start - end) % 360.0
-                if abs(measured - span) > 4.0:
+                measured = (float(start) - float(end)) % 360.0
+                tolerance = 4.0
+                # Projected image angles are foreshortened under perspective; measure
+                # the span in dial-plane coordinates instead of relaxing the check.
+                inverse = _matrix_inverse(gauge.get("homo_dial"))
+                if inverse is not None and ticks and len(ticks) >= 2:
+                    first = _unproject(inverse, (ticks[0].get("kp") or []))
+                    last = _unproject(inverse, (ticks[-1].get("kp") or []))
+                    if first is not None and last is not None:
+                        measured = (_dial_angle(first) - _dial_angle(last)) % 360.0
+                        tolerance = 2.0
+                if abs(measured - span) > tolerance:
                     errors.append(
-                        f"{arc_prefix} measured span {measured:.2f} differs from {span:.2f} by >4 deg"
+                        f"{arc_prefix} measured span {measured:.2f} differs from {span:.2f} "
+                        f"by >{tolerance:.1f} deg"
                     )
-            ticks = arc.get("ticks")
             if not (isinstance(ticks, list) and len(ticks) >= 3):
                 errors.append(f"{arc_prefix}.ticks needs at least 3 entries")
             else:
