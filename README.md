@@ -57,15 +57,7 @@ python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 
 ### 2. 获取数据
 
-- 若采用实拍数据，则该数据集来自ModelScope，需要手动在环境变量中提供ModelScope token：
-
-```bash
-export MODELSCOPE_TOKEN=<your-modelscope-token>
-python -m tools download --out data
-python -m tools prepare
-```
-
-- 合成数据集可通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。渲染前会清理表盘底图并生成可标注的 `MPa/kPa` 单位文字，渲染后自动做模糊/噪声/反光/曝光/JPEG 退化；数据集同时包含 5% 的 `ood` 挑战集和少量无表盘负样本。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、单位、指针角、关键点等标签信息：
+采用合成数据集，通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、单位、指针角、关键点等标签信息：
 
 ```bash
 # pull blender container from docker
@@ -86,12 +78,12 @@ python gauge/synth/validate.py --dataset dataset/synth
 `--out` 用于选择要导出的格式：
 
 ```bash
-python main.py export-labels --out all                   # 所有格式
-python main.py export-labels --out detect,obb,pose,crnn  # 选定格式
-python main.py export-labels --out crnn                  # 单独导出，如CRNN
+python main.py export-labels --out all         # 所有格式
+python main.py export-labels --out detect,obb  # 选定格式
+python main.py export-labels --out crnn        # 单独导出，如CRNN
 ```
 
-默认从 `dataset/synth` 读取，按对应导出格式输出到 `dataset/export/`中。`obb/pose/text` 默认导出为 **crop 域**（与推理时的表盘裁剪一致），`detect` 保持整图；需要整图对齐时可加 `--full-frame`，并用 `--out-root` 指定其他导出根目录。
+默认从 `dataset/synth` 读取，按对应导出格式输出到 `dataset/export/`。
 
 | 格式 | 输出 | 说明 |
 |---|---|---|
@@ -103,7 +95,7 @@ python main.py export-labels --out crnn                  # 单独导出，如CRN
 
 ### 4. 训练与验证
 
-训练增强参数集中在 `configs/train.yaml` 的 `tasks.<task>.augment`；`text` 不使用水平翻转，`obb/pose/text` 均使用 crop 域数据。
+训练增强参数集中在 `configs/train.yaml` 的 `tasks.<task>.augment`。
 
 ```bash
 # YOLO 任务
@@ -112,14 +104,14 @@ python main.py train --task pose --device cpu --epochs 500 --batch 8    # 关键
 python main.py train --task obb --device cuda                           # OBB检测
 python main.py train --task text --device xpu                           # 刻度文本框检测
 
-# CRNN 刻度+单位识别（charset 已扩展为 0123456789.-MPakbr）
+# CRNN 刻度+单位识别
 python main.py train --task crnn --device cuda --epochs 500
 
-# 验证（默认权重：outputs/train/<task>/weights/best.pt）
+# 验证
 python main.py val --task pose --device xpu
 python main.py val --task crnn --device xpu
 
-# 分阶段评测：合成 val/ood + 真实 full/crops（真实数据只用已有阶段标签）
+# 分阶段评测
 python -m tools evaluate --split both --report outputs/eval/report.json
 ```
 
@@ -128,23 +120,13 @@ python -m tools evaluate --split both --report outputs/eval/report.json
 ```bash
 # 主流程
 python main.py infer --input data/full/clock --output outputs/run --viz --max-images 20
-
 # 流程切换obb/pose
 python -m tools infer --variant pose --input data/full/clock --output outputs/run_pose
-
 # cv
 python -m tools infer --variant classical --input data/full/clock --output outputs/run_classical
 ```
 
-### 6. 权重导出
-
-训练、验证、notebook 和主推理默认直接加载 `.pt` 权重，不再依赖 OpenVINO 缓存。需要部署时可选导出 ONNX；不传 `--imgsz` 时按 `configs/infer.yaml` 对应阶段尺寸导出，并写入 `export_manifest.json`：
-
-```bash
-python main.py export-weight --weights outputs/train/detect/weights/best.pt --format onnx
-```
-
-### 7. 图形界面
+### 6. 图形界面
 
 ```bash
 python gui/GUI.py
