@@ -129,9 +129,9 @@ def add_val_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
-    q = sub.add_parser("export-weight", help="Export to ONNX/OpenVINO or other Ultralytics formats")
+    q = sub.add_parser("export-weight", help="Export a trained weight to ONNX or another Ultralytics format")
     q.add_argument("--weights", required=True)
-    q.add_argument("--format", default="openvino", help="openvino, onnx, torchscript, engine, coreml, tflite, rknn, ...")
+    q.add_argument("--format", default="onnx", help="onnx, torchscript, engine, coreml, tflite, rknn, ...")
     q.add_argument("--imgsz", type=int, default=None,
                    help="Export size (default: configs/infer.yaml stage size, or 640)")
     q.add_argument("--device", default="cpu")
@@ -617,7 +617,7 @@ def write_export_manifest(export_path: Path, weights_path: Path, task: str, imgs
         "source_weights": str(weights_path),
         "source_sha256": digest,
         "task": task,
-        "format": "openvino" if export_path.is_dir() else export_path.suffix.lstrip("."),
+        "format": export_path.suffix.lstrip(".") or "directory",
         "imgsz": int(imgsz),
         "training_imgsz": training_imgsz,
         "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),

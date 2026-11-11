@@ -53,13 +53,11 @@ def sha256_file(path: str | Path) -> str:
 
 def _probe_devices() -> None:
     import torch
-    from openvino import Core
 
     print(f"torch {torch.__version__}")
     print(f"cuda available: {torch.cuda.is_available()}")
     print(f"xpu available: {torch.xpu.is_available()}")
     print(f"xpu device count: {torch.xpu.device_count()}")
-    print("OpenVINO devices:", Core().available_devices)
 
 
 def _search_torch_cuda(root_dir: str) -> list[tuple[str, int, str]]:

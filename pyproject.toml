@@ -20,7 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 yolo = ["ultralytics==8.4.112"]
 crnn = ["torch>=2.2"]
-export = ["onnx==1.22.0", "onnxruntime==1.23.2", "onnxslim==0.1.94", "openvino==2026.2.1"]
+export = ["onnx==1.22.0", "onnxruntime==1.23.2", "onnxslim==0.1.94"]
 data = ["modelscope==1.38.1"]
 train = ["psutil"]
 synth = []

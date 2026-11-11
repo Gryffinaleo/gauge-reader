@@ -138,12 +138,9 @@ python -m tools infer --variant classical --input data/full/clock --output outpu
 
 ### 6. 权重导出
 
-导出的权重支持openvino、onnx等格式；不传 `--imgsz` 时按 `configs/infer.yaml` 对应阶段尺寸导出，并写入 `export_manifest.json`：
+训练、验证、notebook 和主推理默认直接加载 `.pt` 权重，不再依赖 OpenVINO 缓存。需要部署时可选导出 ONNX；不传 `--imgsz` 时按 `configs/infer.yaml` 对应阶段尺寸导出，并写入 `export_manifest.json`：
 
 ```bash
-# export to openvino
-python main.py export-weight --weights outputs/train/detect/weights/best.pt --format openvino
-# export to onnx
 python main.py export-weight --weights outputs/train/detect/weights/best.pt --format onnx
 ```
 

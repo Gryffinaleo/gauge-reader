@@ -212,7 +212,7 @@ def _yolo_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], li
     base_imgsz = int(cfg.get("stages.scale.text_imgsz"))
     scales = cfg.get("stages.scale.text_multi_scale") or [1.0]
     if not str(cfg.get("stages.scale.text_weights", "")).lower().endswith(".pt"):
-        # OpenVINO/ONNX exports have a fixed input size, so multi-scale retries are torch-only.
+        # ONNX exports have a fixed input size, so multi-scale retries are torch-only.
         scales = [1.0]
     boxes = None
     for factor in scales:
