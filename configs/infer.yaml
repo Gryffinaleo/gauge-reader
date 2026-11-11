@@ -39,12 +39,12 @@ stages:
   obb:                  # S0 second stage: OBB classes scale / center / pointer (crop domain)
     weights: outputs/train/obb/weights/best.pt
     conf: 0.25
-    imgsz: 640
+    imgsz: 1280         # must match the crop-domain training size
 
   pose:                 # S1/S2 alternative: yolo26n-pose keypoints (crop domain)
     weights: outputs/train/pose/weights/best.pt
     conf: 0.25
-    imgsz: 640
+    imgsz: 1280         # must match the crop-domain training size
 
   geometry:             # S1: ellipse_fit | circle_fit (OBB) | pose (keypoint ellipse) | hough
     method: circle_fit   # base default keeps the standalone GUI compatible; variant "obb" uses ellipse_fit
@@ -65,7 +65,7 @@ stages:
     weights: outputs/train/crnn/best.pt
     text_weights: outputs/train/text/weights/best.pt
     text_conf: 0.25
-    text_imgsz: 640
+    text_imgsz: 1280        # must match the crop-domain training size
     text_multi_scale: [0.75, 1.0, 1.25]
     text_ring_in: 0.35
     text_ring_out: 1.05

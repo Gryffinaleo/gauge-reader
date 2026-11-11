@@ -50,12 +50,12 @@ DEFAULTS: dict = {
         "obb": {
             "weights": "outputs/train/obb/weights/best.pt",
             "conf": 0.25,
-            "imgsz": 640,
+            "imgsz": 1280,
         },
         "pose": {
             "weights": "outputs/train/pose/weights/best.pt",
             "conf": 0.25,
-            "imgsz": 640,
+            "imgsz": 1280,
         },
         "geometry": {
             "method": "ellipse_fit",
@@ -73,7 +73,7 @@ DEFAULTS: dict = {
             "weights": "outputs/train/crnn/best.pt",
             "text_weights": "outputs/train/text/weights/best.pt",
             "text_conf": 0.25,
-            "text_imgsz": 640,
+            "text_imgsz": 1280,
             "text_multi_scale": [0.75, 1.0, 1.25],
             "text_ring_in": 0.35,
             "text_ring_out": 1.05,
