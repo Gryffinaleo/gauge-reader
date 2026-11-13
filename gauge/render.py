@@ -63,9 +63,12 @@ def render_dial_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
     return out
 
 
-def render_image_result(image: np.ndarray, readings: list[DialReading]) -> np.ndarray:
+def render_image_result(image: np.ndarray, readings: list[DialReading],
+                        show_rejected: bool = True) -> np.ndarray:
     out = image.copy()
     for i, r in enumerate(readings):
+        if r.rejected and not show_rejected:
+            continue
         det = r.detection
         if det is None:
             continue
