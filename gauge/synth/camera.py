@@ -1,4 +1,10 @@
-"""Camera sampling and placement: keeps view angles small, gauges inside frame, no overlap."""
+"""Camera sampling and placement: keeps gauges inside frame and non-overlapping.
+
+Heterogeneous scenes contain a round dial, a rectangular meter and a long glass
+thermometer, so containment and spacing are measured on each instance's 2D
+footprint polygon instead of a dial circle. Per-type size targets keep every
+gauge large enough to be labelled (and, later, read).
+"""
 from __future__ import annotations
 
 import math
@@ -65,24 +71,63 @@ def instance_homography(inst, width: float, height: float) -> np.ndarray:
     return geometry.solve_homography(local, np.asarray(dst, dtype=float))
 
 
+def instance_footprint_px(inst, width: float, height: float) -> np.ndarray:
+    points = []
+    for local in inst.footprint_local():
+        world = inst.empty.matrix_world @ Vector((float(local[0]), float(local[1]), float(local[2])))
+        points.append(project_point(world, width, height))
+    return np.asarray(points, dtype=float)
+
+
+def instance_world_bounds(inst) -> tuple[float, float, float, float]:
+    xs, ys = [], []
+    for local in inst.footprint_local():
+        world = inst.empty.matrix_world @ Vector((float(local[0]), float(local[1]), float(local[2])))
+        xs.append(world.x)
+        ys.append(world.y)
+    return min(xs), max(xs), min(ys), max(ys)
+
+
 def measure_instances(instances: list, width: float, height: float) -> dict:
     metrics = []
     polys = []
     for inst in instances:
-        h = instance_homography(inst, width, height)
-        center = geometry.apply_homography(h, [[0.0, 0.0]])[0]
-        circle = geometry.apply_homography(h, geometry.circle_points(DIAL_RADIUS, 64))
-        poly = geometry.convex_hull(circle)
-        inside = geometry.points_inside(circle, width, height, margin=6.0)
+        poly = geometry.convex_hull(instance_footprint_px(inst, width, height))
+        bbox = geometry.bbox_of(poly)
+        kind = getattr(inst, "kind", "analog_dial")
+        if kind == "analog_dial":
+            homography = instance_homography(inst, width, height)
+            circle = geometry.apply_homography(homography, geometry.circle_points(DIAL_RADIUS, 64))
+            center = geometry.apply_homography(homography, [[0.0, 0.0]])[0]
+            radius_px = geometry.mean_radius(center, circle)
+        else:
+            homography = None
+            circle = None
+            center = np.mean(poly, axis=0)
+            radius_px = 0.0
+        axis, size_m = inst.size_metric()
+        if axis == "diameter":
+            size_px = 2.0 * float(radius_px)
+        elif axis == "height":
+            size_px = bbox[3] - bbox[1]
+        else:
+            size_px = bbox[2] - bbox[0]
+        reference = height if axis == "height" else width
+        inside = geometry.points_inside(poly, width, height, margin=6.0)
         metrics.append(
             {
                 "inst": inst,
-                "H": h,
-                "center": center,
+                "H": homography,
                 "circle": circle,
                 "poly": poly,
+                "center": center,
+                "bbox": bbox,
+                "radius_px": float(radius_px),
                 "inside": inside,
-                "radius_px": geometry.mean_radius(center, circle),
+                "size_px": float(size_px),
+                "size_axis": axis,
+                "size_m": float(size_m),
+                "size_ratio": float(size_px / max(1.0, reference)),
             }
         )
         polys.append(poly)
@@ -90,51 +135,50 @@ def measure_instances(instances: list, width: float, height: float) -> dict:
     gaps = []
     for i in range(len(metrics)):
         for j in range(i + 1, len(metrics)):
-            ci, cj = metrics[i]["center"], metrics[j]["center"]
-            center_dist = float(np.linalg.norm(np.asarray(ci) - np.asarray(cj)))
-            gaps.append(center_dist - metrics[i]["radius_px"] - metrics[j]["radius_px"])
+            gaps.append(geometry.polygon_distance(polys[i], polys[j]))
 
-    ratios = [2.0 * m["radius_px"] / width for m in metrics]
     return {
         "metrics": metrics,
-        "mean_ratio": float(np.mean(ratios)) if ratios else 0.0,
         "min_inside": min((m["inside"] for m in metrics), default=1.0),
         "min_gap": min(gaps) if gaps else math.inf,
     }
 
 
-def solve_camera(cfg: dict, instances: list, cam, rng, ratio_range=None, extent=None,
-                 view_angle=None, bucket=None) -> dict | None:
+def _size_ok(cfg: dict, metric: dict) -> bool:
+    targets = cfg.get("type_size_targets") or {}
+    lo_hi = targets.get(metric["inst"].kind)
+    if lo_hi is None:
+        return True
+    lo, hi = float(lo_hi[0]), float(lo_hi[1])
+    min_px = float((cfg.get("type_min_px") or {}).get(metric["inst"].kind, 0.0))
+    return lo <= metric["size_ratio"] <= hi and metric["size_px"] >= min_px
+
+
+def solve_camera(cfg: dict, instances: list, cam, rng, view_angle=None, bucket=None) -> dict | None:
     width, height = float(cfg["width"]), float(cfg["height"])
     if view_angle is None:
         bucket, view_angle = sample_view_angle(cfg, rng)
     azimuth = rng.uniform(0.0, 360.0)
     cam_roll = rng.uniform(*cfg.get("camera_roll_deg", [-12.0, 12.0]))
     target = Vector((0.0, 0.0, 0.0))
-    ratio_range = ratio_range or cfg.get("dial_ratio", [0.35, 0.55])
-    target_ratio = rng.uniform(*ratio_range)
     min_gap = float(cfg.get("min_gauge_gap_px", 12.0))
 
+    bounds = [instance_world_bounds(inst) for inst in instances]
+    half_w = max(max(abs(b[0]), abs(b[1])) for b in bounds) if bounds else 1.0
+    half_h = max(max(abs(b[2]), abs(b[3])) for b in bounds) if bounds else 1.0
     f_px = (width / 2.0) / math.tan(float(cam.data.angle) / 2.0)
-    # (a) distance that yields the wanted dial size
-    distance_target = max(2.5, f_px / (target_ratio * width / 2.0))
-    # (b) distance that makes the whole gauge cluster fit inside the frame
-    half_w = extent[0] + DIAL_RADIUS if extent else 1.0
-    half_h = extent[1] + DIAL_RADIUS if extent else 1.0
-    margin = 10.0
+    margin = 14.0
     fit_scale = min((width / 2.0 - margin) / half_w, (height / 2.0 - margin) / half_h)
-    distance_fit = f_px / fit_scale if fit_scale > 1.0 else 40.0
-    distance = max(distance_target, distance_fit)
+    distance = f_px / fit_scale if fit_scale > 1.0 else 40.0
 
-    best = None
-    for factor in (1.0, 1.03, 1.07, 1.12, 1.18, 1.26, 1.36, 1.5):
+    for factor in (0.62, 0.70, 0.78, 0.86, 0.94, 1.0, 1.08, 1.18, 1.3, 1.45):
         place_camera(cam, distance * factor, view_angle, azimuth, cam_roll, target)
         bpy.context.view_layer.update()
         info = measure_instances(instances, width, height)
         ok = (
             info["min_inside"] >= 0.999
             and info["min_gap"] >= min_gap
-            and 0.21 <= info["mean_ratio"] <= 0.62
+            and all(_size_ok(cfg, metric) for metric in info["metrics"])
         )
         if ok:
             info["view_angle"] = view_angle
@@ -144,10 +188,12 @@ def solve_camera(cfg: dict, instances: list, cam, rng, ratio_range=None, extent=
             info["distance"] = distance * factor
             return info
         if os.environ.get("SYNTH_DEBUG_CAM"):
+            sizes = ",".join(
+                f"{m['inst'].kind[:3]}:{m['size_ratio']:.2f}/{m['size_px']:.0f}"
+                for m in info["metrics"]
+            )
             log(
                 f"  try n={len(instances)} f={factor:.2f} inside={info['min_inside']:.3f} "
-                f"gap={info['min_gap']:.1f} ratio={info['mean_ratio']:.3f}"
+                f"gap={info['min_gap']:.1f} {sizes}"
             )
-        if best is None or (info["min_inside"], info["min_gap"]) > (best["min_inside"], best["min_gap"]):
-            best = info
     return None

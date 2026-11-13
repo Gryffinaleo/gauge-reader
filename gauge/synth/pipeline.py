@@ -1,4 +1,10 @@
-"""Generation loop: scene sampling, rendering, manifest and progress reporting."""
+"""Generation loop: scene sampling, rendering, manifest and progress reporting.
+
+A scene must contain at least one gauge of each supported type
+(``analog_dial``, ``digital_display``, ``mercury_thermometer``); the composition
+and slot layout are config driven. All annotations are analytic —derived from
+the gauge model, never read back from rendered pixels.
+"""
 from __future__ import annotations
 
 import json
@@ -16,6 +22,7 @@ from gauge.synth import annotate as annotate_mod
 from gauge.synth.camera import log, place_camera, sample_view_angle, solve_camera
 from gauge.synth.config import assign_split, resolve
 from gauge.synth.dial import build_dial, build_font_pool
+from gauge.synth.gauges import create_digital, create_mercury
 from gauge.synth.instances import (
     build_pointer_cache,
     randomize_glass,
@@ -30,15 +37,16 @@ from gauge.synth.scene import (
     setup_world,
 )
 from gauge.synth.spec import format_value, parse_catalog, sample_spec
+from gauge.synth.gauge_types import (
+    ANALOG,
+    DIGITAL,
+    GAUGE_TYPES,
+    MERCURY,
+    sample_digital,
+    sample_mercury,
+)
 
-LAYOUTS = {
-    1: [(0.0, 0.0)],
-    2: [(-1.55, 0.0), (1.55, 0.0)],
-    # keep multi-gauge rows horizontally: a 16:9 frame has little vertical room
-    3: [(-2.40, 0.0), (0.0, 0.0), (2.40, 0.0)],
-    4: [(-2.55, 0.95), (2.55, 0.95), (-2.55, -0.95), (2.55, -0.95)],
-}
-MAX_ATTEMPTS = 14
+MAX_ATTEMPTS = 16
 
 
 def format_seconds(value: float) -> str:
@@ -93,23 +101,6 @@ def sys_atty() -> bool:
     return bool(sys.stdout.isatty())
 
 
-def sample_gauges(cfg: dict, rng) -> int:
-    forced = cfg.get("force_n_gauges")
-    if forced:
-        return int(forced)
-    dist = cfg["n_gauges"]
-    choices = [1, 2, 3]
-    weights = [dist["1"], dist["2"], dist["3"]]
-    return rng.choices(choices, weights=weights, k=1)[0]
-
-
-def ratio_range_for(n_gauges: int, cfg: dict) -> list[float]:
-    """More gauges must be smaller, otherwise the no-occlusion spacing cannot be met."""
-    lo, hi = cfg.get("dial_ratio", [0.35, 0.55])
-    cap = {1: hi, 2: min(hi, 0.50), 3: min(hi, 0.38), 4: min(hi, 0.32)}.get(n_gauges, hi)
-    return [min(lo, cap), cap]
-
-
 def sample_unit(cfg: dict, rng) -> str:
     units = list(cfg.get("units", {"MPa": 1.0}).items())
     return rng.choices([name for name, _ in units], weights=[float(w) for _, w in units], k=1)[0]
@@ -132,6 +123,58 @@ def _label_texts(spec) -> list[str]:
     return [format_value(spec.value_at_division(i), spec.decimals) for i in spec.label_indices]
 
 
+def sample_composition(cfg: dict, rng) -> list[tuple[str, tuple[float, float], float]]:
+    """Return ``(kind, xy, roll)`` for every gauge that must appear in the scene."""
+    layouts = cfg.get("layouts") or {}
+    wanted: list[str] = []
+    for kind, count in (cfg.get("types") or {}).items():
+        if kind not in GAUGE_TYPES:
+            raise ValueError(f"unknown gauge type {kind!r}; supported: {', '.join(GAUGE_TYPES)}")
+        wanted.extend([kind] * int(count))
+    if not wanted:
+        raise ValueError("generation config 'types' is empty")
+    if cfg.get("require_all_types") and not set(GAUGE_TYPES).issubset(set(wanted)):
+        raise ValueError(
+            "require_all_types is set but 'types' does not contain every gauge type "
+            f"({', '.join(GAUGE_TYPES)})"
+        )
+    out: list[tuple[str, tuple[float, float], float]] = []
+    for kind in wanted:
+        slot = layouts.get(kind)
+        if slot is None:
+            raise ValueError(f"generation config is missing layouts.{kind}")
+        jitter = float(slot.get("jitter", 0.08))
+        x = float(slot["xy"][0]) + rng.uniform(-jitter, jitter)
+        y = float(slot["xy"][1]) + rng.uniform(-jitter, jitter)
+        roll = rng.uniform(*slot.get("roll", [-6.0, 6.0]))
+        out.append((kind, (x, y), roll))
+    return out
+
+
+def spawn_gauge(kind: str, idx: int, xy, roll: float, cfg: dict, catalog: list,
+                asset_root: Path, font_pool: list, rng):
+    """Create one gauge of ``kind`` and return its instance object."""
+    if kind == ANALOG:
+        inst = spawn_instance(idx, xy, roll, asset_root, rng, font_pool)
+        spec = sample_spec_for_variant(cfg, catalog, rng)
+        inst.spec = spec
+        inst.unit = sample_unit(cfg, rng)
+        inst.read_frac = rng.uniform(0.03, 0.97)
+        randomize_glass(inst, rng)
+        rotate_deg = inst.read_frac * spec.span_deg
+        pointer_rot = 180.0 - rotate_deg - (180.0 - spec.span_deg) / 2.0
+        inst.pointer.rotation_euler = (0.0, 0.0, math.radians(pointer_rot))
+        build_dial(inst, font_pool, rng, cfg)
+        return inst
+    if kind == DIGITAL:
+        spec = sample_digital(rng, cfg.get("digital") or {})
+        return create_digital(idx, xy, roll, spec, rng, font_pool, asset_root)
+    if kind == MERCURY:
+        spec = sample_mercury(rng, cfg.get("mercury") or {})
+        return create_mercury(idx, xy, roll, spec, rng, font_pool, asset_root)
+    raise ValueError(f"unknown gauge type {kind!r}")
+
+
 def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed: int,
               out_dir: Path) -> dict:
     rng = random.Random(seed)
@@ -152,29 +195,16 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
         bucket = "large"
 
     for _attempt in range(MAX_ATTEMPTS):
-        n_gauges = sample_gauges(cfg, rng)
-        ratio_range = ratio_range_for(n_gauges, cfg)
-        positions = LAYOUTS[n_gauges]
-        extent = (
-            max(abs(x) for x, _ in positions),
-            max(abs(y) for _, y in positions),
-        )
+        composition = sample_composition(cfg, rng)
         instances = []
-        for idx, xy in enumerate(positions):
-            spec = sample_spec_for_variant(cfg, catalog, rng)
-            inst = spawn_instance(
-                idx, xy, rng.uniform(*cfg.get("instance_roll_deg", [-8.0, 8.0])),
-                asset_root, rng, font_pool,
-            )
-            inst.spec = spec
-            inst.unit = sample_unit(cfg, rng)
-            inst.read_frac = rng.uniform(0.03, 0.97)
-            randomize_glass(inst, rng)
-            rotate_deg = inst.read_frac * spec.span_deg
-            pointer_rot = 180.0 - rotate_deg - (180.0 - spec.span_deg) / 2.0
-            inst.pointer.rotation_euler = (0.0, 0.0, math.radians(pointer_rot))
-            build_dial(inst, font_pool, rng, cfg)
-            instances.append(inst)
+        try:
+            for idx, (kind, xy, roll) in enumerate(composition):
+                instances.append(
+                    spawn_gauge(kind, idx, xy, roll, cfg, catalog, asset_root, font_pool, rng)
+                )
+        except Exception:
+            purge_generated()
+            raise
 
         if rng.random() < float(cfg.get("wall_prob", 0.5)):
             add_wall(rng, asset_root, cfg)
@@ -187,8 +217,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
                 view_angle += float((cfg.get("ood") or {}).get("view_angle_boost", 0.0))
                 view_angle = min(view_angle, float(cfg["view_angle"].get("large_range", [20.0, 45.0])[1]))
 
-        info = solve_camera(cfg, instances, cam, rng, ratio_range, extent,
-                            view_angle=view_angle, bucket=bucket)
+        info = solve_camera(cfg, instances, cam, rng, view_angle=view_angle, bucket=bucket)
         if info is None:
             purge_generated()
             continue
@@ -207,7 +236,12 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
         }
         gauges = []
         for inst, metric in zip(instances, info["metrics"]):
-            gauges.append(annotate_mod.annotate_instance(inst, metric, cfg, camera_info))
+            gauges.append(annotate_mod.annotate_gauge(inst, metric, cfg, camera_info))
+        present = sorted({gauge["gauge_type"] for gauge in gauges})
+        missing = set(GAUGE_TYPES) - set(present)
+        if cfg.get("require_all_types") and missing:
+            purge_generated()
+            continue
 
         variant = str(cfg.get("variant", "main"))
         name = f"{variant}_{seed:06d}"
@@ -225,6 +259,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
             "variant": variant,
             "seed": seed,
             "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
+            "gauge_types": present,
             "camera": {
                 "location": [round(float(v), 4) for v in cam.location],
                 "view_angle_deg": round(info["view_angle"], 3),
@@ -242,8 +277,9 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
         return {
             "seed": seed,
             "scene_id": name,
-            "split": record["split"],
+            "split": split,
             "n_gauges": len(gauges),
+            "gauge_types": present,
             "bucket": info["bucket"],
             "view_angle": round(info["view_angle"], 2),
             "gauges": gauges,
@@ -287,6 +323,7 @@ def run_negative(cfg: dict, asset_root: Path, seed: int, out_dir: Path, split: s
         "variant": variant,
         "seed": seed,
         "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
+        "gauge_types": [],
         "camera": {},
         "gauges": [],
     }
@@ -299,6 +336,7 @@ def run_negative(cfg: dict, asset_root: Path, seed: int, out_dir: Path, split: s
         "scene_id": name,
         "split": split,
         "n_gauges": 0,
+        "gauge_types": [],
         "bucket": "negative",
         "view_angle": 0.0,
         "gauges": [],
@@ -319,6 +357,7 @@ def generate(cfg: dict) -> Path:
     asset_root = resolve(cfg["asset_root"])
     catalog = parse_catalog(cfg["catalog"])
     log(f"catalog entries={len(catalog)} asset_root={asset_root} variant={cfg.get('variant')}")
+    log(f"composition types={cfg.get('types')} require_all={cfg.get('require_all_types')}")
 
     device = scene_setup(cfg)
     log(f"device={device}")
@@ -330,6 +369,7 @@ def generate(cfg: dict) -> Path:
     stats = {
         "count": 0,
         "by_bucket": {},
+        "by_type": {},
         "by_n_gauges": {},
         "by_span": {},
         "by_divisions": {},
@@ -357,7 +397,11 @@ def generate(cfg: dict) -> Path:
             key = str(row["n_gauges"])
             stats["by_n_gauges"][key] = stats["by_n_gauges"].get(key, 0) + 1
             stats["by_split"][row["split"]] = stats["by_split"].get(row["split"], 0) + 1
+            for kind in row["gauge_types"]:
+                stats["by_type"][kind] = stats["by_type"].get(kind, 0) + 1
             for gauge in row["gauges"]:
+                if gauge.get("gauge_type") != ANALOG:
+                    continue
                 span_key = str(int(round(gauge["arcs"][0]["span_deg"])))
                 stats["by_span"][span_key] = stats["by_span"].get(span_key, 0) + 1
                 div_key = str(gauge["divisions"])
@@ -371,6 +415,7 @@ def generate(cfg: dict) -> Path:
                         "split": row["split"],
                         "seed": row["seed"],
                         "n_gauges": row["n_gauges"],
+                        "gauge_types": row["gauge_types"],
                         "view_bucket": row["bucket"],
                         "view_angle_deg": row["view_angle"],
                     },

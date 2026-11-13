@@ -19,6 +19,7 @@ from pathlib import Path
 
 NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 ROLES = {"value", "unit", "serial", "brand", "class"}
+GAUGE_TYPES = ("analog_dial", "digital_display", "mercury_thermometer")
 KEYPOINT_NAMES = (
     "center",
     "pointer_tip",
@@ -98,6 +99,140 @@ def _dial_angle(point) -> float:
     return math.degrees(math.atan2(float(point[1]), float(point[0]))) % 360.0
 
 
+def _check_footprint(value, label: str, errors: list[str]) -> None:
+    if not isinstance(value, list) or len(value) < 4:
+        errors.append(f"{label} must be a list of at least 4 [x, y] points")
+        return
+    for index, point in enumerate(value):
+        _check_point(point, f"{label}[{index}]", errors)
+
+
+def _point_in_quad(point, quad) -> bool:
+    """Convex quad containment (quad is expected in order)."""
+    if not (isinstance(quad, list) and len(quad) >= 3):
+        return True
+    x, y = float(point[0]), float(point[1])
+    sign = 0
+    for index in range(len(quad)):
+        ax, ay = float(quad[index][0]), float(quad[index][1])
+        bx, by = float(quad[(index + 1) % len(quad)][0]), float(quad[(index + 1) % len(quad)][1])
+        cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+        if abs(cross) < 1e-6:
+            continue
+        direction = 1 if cross > 0 else -1
+        if sign == 0:
+            sign = direction
+        elif sign != direction:
+            return False
+    return True
+
+
+def _validate_digital(gauge: dict, prefix: str, errors: list[str]) -> None:
+    quad = gauge.get("display_quad")
+    if not (isinstance(quad, list) and len(quad) == 4 and all(
+            isinstance(point, list) and len(point) == 2 and all(_is_number(v) for v in point)
+            for point in quad)):
+        errors.append(f"{prefix}.display_quad must be four [x, y] points")
+        quad = None
+    text = gauge.get("display_text")
+    if not (isinstance(text, str) and 0 < len(text) <= 8):
+        errors.append(f"{prefix}.display_text must be a string of 1..8 characters")
+        text = ""
+    if gauge.get("screen_mode") not in {"lcd", "led"}:
+        errors.append(f"{prefix}.screen_mode must be 'lcd' or 'led'")
+    overload = bool(gauge.get("overload"))
+    blank = isinstance(text, str) and text.strip() == ""
+    value = gauge.get("value")
+    if blank:
+        if value is not None:
+            errors.append(f"{prefix}.value must be null when the screen is blank")
+    elif overload:
+        if value is not None:
+            errors.append(f"{prefix}.value must be null on an overload")
+        if text.replace(" ", "") != "OL":
+            errors.append(f"{prefix}.display_text must be 'OL' on an overload")
+    else:
+        if not _is_number(value):
+            errors.append(f"{prefix}.value must be numeric")
+        elif text:
+            try:
+                parsed = float(text.replace(" ", ""))
+            except ValueError:
+                errors.append(f"{prefix}.display_text is not numeric")
+            else:
+                if abs(parsed - float(value)) > 1e-6 * max(1.0, abs(float(value))):
+                    errors.append(f"{prefix}.value {value} disagrees with display_text {text!r}")
+    chars = gauge.get("char_boxes")
+    if not isinstance(chars, list):
+        errors.append(f"{prefix}.char_boxes must be a list")
+        return
+    joined = []
+    for index, item in enumerate(chars):
+        item_prefix = f"{prefix}.char_boxes[{index}]"
+        if not isinstance(item, dict):
+            errors.append(f"{item_prefix} must be an object")
+            continue
+        ch = item.get("ch")
+        if not (isinstance(ch, str) and len(ch) == 1):
+            errors.append(f"{item_prefix}.ch must be one character")
+        else:
+            joined.append(ch)
+        box = item.get("bbox")
+        if not (isinstance(box, list) and len(box) == 4 and all(_is_number(v) for v in box)):
+            errors.append(f"{item_prefix}.bbox must be four numbers")
+            continue
+        if box[2] <= box[0] or box[3] <= box[1]:
+            errors.append(f"{item_prefix}.bbox has non-positive size")
+        if quad is not None:
+            center = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+            if not _point_in_quad(center, quad):
+                errors.append(f"{item_prefix}.bbox centre is outside display_quad")
+    if text and "".join(joined) != text.replace(" ", ""):
+        errors.append(f"{prefix}.char_boxes do not spell display_text")
+
+
+def _validate_mercury(gauge: dict, prefix: str, errors: list[str]) -> None:
+    span = gauge.get("range") or {}
+    vmin, vmax = span.get("min"), span.get("max")
+    if not (_is_number(vmin) and _is_number(vmax) and float(vmax) > float(vmin)):
+        errors.append(f"{prefix}.range needs max > min")
+    division = gauge.get("division")
+    if not (_is_number(division) and float(division) > 0):
+        errors.append(f"{prefix}.division must be positive")
+    label_step = gauge.get("label_step")
+    if not (_is_number(label_step) and float(label_step) > 0):
+        errors.append(f"{prefix}.label_step must be positive")
+    value = gauge.get("value")
+    if not _is_number(value):
+        errors.append(f"{prefix}.value must be numeric")
+    elif _is_number(vmin) and _is_number(vmax):
+        margin = 0.02 * (float(vmax) - float(vmin))
+        if not (float(vmin) - margin <= float(value) <= float(vmax) + margin):
+            errors.append(f"{prefix}.value lies outside range")
+    _check_point(gauge.get("column_top"), f"{prefix}.column_top", errors)
+    axis = gauge.get("tube_axis")
+    if not (isinstance(axis, list) and len(axis) == 2):
+        errors.append(f"{prefix}.tube_axis must be two [x, y] points")
+        return
+    for index, point in enumerate(axis):
+        _check_point(point, f"{prefix}.tube_axis[{index}]", errors)
+    _check_point(gauge.get("scale_min_pt"), f"{prefix}.scale_min_pt", errors)
+    _check_point(gauge.get("scale_max_pt"), f"{prefix}.scale_max_pt", errors)
+    top = gauge.get("column_top")
+    axis_ok = all(
+        isinstance(point, list) and len(point) == 2 and all(_is_number(v) for v in point)
+        for point in axis
+    )
+    top_ok = isinstance(top, list) and len(top) == 2 and all(_is_number(v) for v in top)
+    if axis_ok and top_ok:
+        xs = [float(point[0]) for point in axis]
+        ys = [float(point[1]) for point in axis]
+        margin = 12.0
+        if not (min(xs) - margin <= float(top[0]) <= max(xs) + margin
+                and min(ys) - margin <= float(top[1]) <= max(ys) + margin):
+            errors.append(f"{prefix}.column_top is not near tube_axis")
+
+
 def validate_annotation(record: dict, image_path: Path) -> list[str]:
     errors: list[str] = []
     for field in ("scene_id", "split", "source", "variant", "seed", "git_commit"):
@@ -152,6 +287,17 @@ def validate_annotation(record: dict, image_path: Path) -> list[str]:
             errors.append(f"{prefix}.bbox_2d must be [x, y, w, h]")
         elif bbox[2] <= 0 or bbox[3] <= 0:
             errors.append(f"{prefix}.bbox_2d has non-positive size")
+        kind = gauge.get("gauge_type", "analog_dial")
+        if kind not in GAUGE_TYPES:
+            errors.append(f"{prefix}.gauge_type must be one of {list(GAUGE_TYPES)}")
+            continue
+        _check_footprint(gauge.get("footprint"), f"{prefix}.footprint", errors)
+        if kind == "digital_display":
+            _validate_digital(gauge, prefix, errors)
+            continue
+        if kind == "mercury_thermometer":
+            _validate_mercury(gauge, prefix, errors)
+            continue
         _check_point(gauge.get("dial_center"), f"{prefix}.dial_center", errors)
         radius = gauge.get("dial_radius")
         if not (_is_number(radius) and radius > 0):
@@ -292,6 +438,15 @@ def validate_annotation(record: dict, image_path: Path) -> list[str]:
             errors.append(f"{prefix}.uncertainty.reading_fs must be within (0, 1)")
         if not (_is_number(uncertainty.get("angle_deg")) and 0 < float(uncertainty["angle_deg"]) < 90):
             errors.append(f"{prefix}.uncertainty.angle_deg must be within (0, 90)")
+
+    declared = record.get("gauge_types")
+    kinds = sorted({
+        gauge.get("gauge_type")
+        for gauge in gauges
+        if isinstance(gauge, dict) and gauge.get("gauge_type") in GAUGE_TYPES
+    })
+    if declared is not None and sorted(declared) != kinds:
+        errors.append(f"gauge_types {declared} disagrees with the gauges present {kinds}")
 
     if not image_path.exists():
         errors.append(f"image missing: {image_path}")

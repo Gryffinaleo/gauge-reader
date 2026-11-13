@@ -39,6 +39,11 @@ def purge_generated() -> None:
     for curve in list(bpy.data.curves):
         if curve.users == 0:
             bpy.data.curves.remove(curve)
+    # procedural types build materials per scene; without this the datablock
+    # count grows with every rendered image
+    for mat in list(bpy.data.materials):
+        if mat.name.startswith(GEN_PREFIX) and mat.users == 0:
+            bpy.data.materials.remove(mat)
 
 
 def hide_sources(flag: bool = True) -> None:

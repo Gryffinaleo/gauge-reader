@@ -49,6 +49,26 @@ DEFAULTS: dict = {
     "font_pool": 8,
     "units": {"MPa": 0.7, "kPa": 0.3},
     "unit_text_size": [0.06, 0.09],
+    "types": {"analog_dial": 1, "digital_display": 1, "mercury_thermometer": 1},
+    "require_all_types": True,
+    "layouts": {
+        "analog_dial": {"xy": [-1.35, 0.0], "roll": [-8.0, 8.0], "jitter": 0.08},
+        "digital_display": {"xy": [0.45, 0.10], "roll": [-6.0, 6.0], "jitter": 0.06},
+        "mercury_thermometer": {"xy": [1.95, 0.0], "roll": [-4.0, 4.0], "jitter": 0.05},
+    },
+    "type_size_targets": {
+        "analog_dial": [0.18, 0.62],
+        "digital_display": [0.10, 0.36],
+        "mercury_thermometer": [0.40, 0.98],
+    },
+    "type_min_px": {"analog_dial": 180, "digital_display": 90, "mercury_thermometer": 240},
+    "digital": {
+        "lcd_prob": 0.65,
+        "digits4_prob": 0.62,
+        "overload_prob": 0.03,
+        "blank_prob": 0.02,
+    },
+    "mercury": {"label_step_target": 10.0},
     "degradation": {
         "blur": 0.25,
         "motion_blur": 0.15,
@@ -143,6 +163,39 @@ def _validate(cfg: dict) -> None:
     for name, value in degradation.items():
         if not 0.0 <= float(value) <= 1.0:
             raise ValueError(f"degradation.{name} must be in [0, 1], got {value}")
+    _validate_composition(cfg)
+
+
+def _validate_composition(cfg: dict) -> None:
+    from gauge.synth.gauge_types import GAUGE_TYPES
+
+    types = cfg.get("types")
+    if not isinstance(types, dict) or not types:
+        raise ValueError("composition.types must be a non-empty mapping")
+    unknown = set(types) - set(GAUGE_TYPES)
+    if unknown:
+        raise ValueError(f"unknown gauge types: {sorted(unknown)}; supported: {list(GAUGE_TYPES)}")
+    for kind, count in types.items():
+        if int(count) < 0:
+            raise ValueError(f"types.{kind} must be non-negative")
+    if cfg.get("require_all_types"):
+        missing = [kind for kind in GAUGE_TYPES if int(types.get(kind, 0)) < 1]
+        if missing:
+            raise ValueError(
+                "require_all_types is set but these types have no instance: " + ", ".join(missing)
+            )
+    layouts = cfg.get("layouts") or {}
+    for kind, count in types.items():
+        if int(count) > 0 and kind not in layouts:
+            raise ValueError(f"layouts.{kind} is required when types.{kind} > 0")
+    targets = cfg.get("type_size_targets") or {}
+    for kind, pair in targets.items():
+        if not (isinstance(pair, (list, tuple)) and len(pair) == 2 and 0 < float(pair[0]) < float(pair[1])):
+            raise ValueError(f"type_size_targets.{kind} must be [lo, hi] with 0 < lo < hi")
+    min_px = cfg.get("type_min_px") or {}
+    for kind, value in min_px.items():
+        if float(value) <= 0:
+            raise ValueError(f"type_min_px.{kind} must be positive")
 
 
 def assign_split(seed: int, cfg: dict) -> str:

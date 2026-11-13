@@ -8,11 +8,6 @@ import re
 import shutil
 from pathlib import Path
 
-import cv2
-from tqdm import tqdm
-
-from gauge.core.imageio import fit_strip
-
 LABEL_TO_CLS = {
     "clock": ("detect", 0),
     "scale": ("obb", 0),
@@ -32,12 +27,15 @@ KEYPOINT_ORDER = (
     "dial_top",
     "dial_right",
 )
-YOLO_TASKS = ("detect", "pose", "obb", "text")
+YOLO_TASKS = ("detect", "pose", "obb", "text", "router")
+ROUTER_NAMES = ["analog_dial", "digital_display", "mercury_thermometer"]
+ROUTER_CLASS = {name: index for index, name in enumerate(ROUTER_NAMES)}
 TASK_NAMES = {
     "detect": ["gauge"],
     "pose": ["gauge"],
     "obb": OBB_NAMES,
     "text": ["text"],
+    "router": ROUTER_NAMES,
 }
 EXPORT_FORMATS = YOLO_TASKS + ("crnn",)
 EXPORT_ROOT = Path("dataset/export")
@@ -65,7 +63,8 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
     s = sub.add_parser("export-labels", help="Export synthetic dataset as YOLO / CRNN training labels")
     s.add_argument("--source", default="dataset/synth", help="Generated dataset directory")
-    s.add_argument("--out", default="all", help="Comma-separated: detect,pose,obb,text,crnn or all")
+    s.add_argument("--out", default="all",
+                   help="Comma-separated: detect,router,pose,obb,text,crnn or all")
     s.add_argument("--out-root", default=str(EXPORT_ROOT), help="Export root directory")
     s.add_argument("--crop-margin", type=float, default=0.02,
                    help="Margin around the dial bbox for crop-domain tasks")
@@ -210,10 +209,53 @@ def _detect_lines(annotation: dict) -> list[str]:
     return lines
 
 
+def _router_lines(annotation: dict) -> list[str]:
+    """Multi-class boxes used to train the gauge-type router."""
+    img_w, img_h = annotation["width"], annotation["height"]
+    lines = []
+    for gauge in annotation["gauges"]:
+        cls = ROUTER_CLASS.get(gauge.get("gauge_type"))
+        if cls is None:
+            continue
+        x, y, w, h = gauge["bbox_2d"]
+        line = _yolo_box(x, y, w, h, img_w, img_h, cls)
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _is_analog(gauge: dict) -> bool:
+    return gauge.get("gauge_type", "analog_dial") == "analog_dial"
+
+
+class _Progress:
+    """tqdm wrapper that degrades to a no-op when tqdm is unavailable."""
+
+    def __init__(self, items, **kwargs):
+        self.items = items
+        self.desc = kwargs.get("desc", "")
+
+    def __iter__(self):
+        return iter(self.items)
+
+    def set_postfix(self, **_kwargs) -> None:
+        pass
+
+
+def _progress(items, **kwargs):
+    try:
+        from tqdm import tqdm
+    except ImportError:
+        return _Progress(items, **kwargs)
+    return tqdm(items, **kwargs)
+
+
 def _pose_lines(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
+        if not _is_analog(gauge):
+            continue
         x, y, w, h = gauge["bbox_2d"]
         head = _yolo_box(x, y, w, h, img_w, img_h)
         if head is None:
@@ -232,6 +274,8 @@ def _text_lines(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
+        if not _is_analog(gauge):
+            continue
         for arc in gauge["arcs"]:
             for label in arc["labels"]:
                 x1, y1, x2, y2 = label["bbox"]
@@ -251,6 +295,8 @@ def _obb_lines(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
+        if not _is_analog(gauge):
+            continue
         lines.extend(_gauge_obb_lines(gauge, 0.0, 0.0, img_w, img_h))
     return lines
 
@@ -345,6 +391,7 @@ LINE_BUILDERS = {
     "pose": _pose_lines,
     "obb": _obb_lines,
     "text": _text_lines,
+    "router": _router_lines,
 }
 
 
@@ -380,8 +427,6 @@ def _write_data_yaml(path: Path, task_dir: Path, names: list[str], pose: bool) -
 
 def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
                  crop_margin: float = 0.02, full_frame: bool = False) -> dict:
-    from gauge.core.imageio import imread_unicode, imwrite_unicode
-
     task_dir = out_root / task
     splits = {scene["split"] for scene in scenes} | {"train", "val"}
     for split in splits:
@@ -390,18 +435,22 @@ def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
     crop_domain = task in ("obb", "pose", "text") and not full_frame
     counts = {split: 0 for split in splits}
     objects = 0
-    bar = tqdm(scenes, desc=task, unit="scene")
+    bar = _progress(scenes, desc=task, unit="scene")
     for scene in bar:
         annotation = scene["annotation"]
         split = scene["split"]
         gauges = annotation.get("gauges") or []
         if crop_domain:
+            from gauge.core.imageio import imread_unicode, imwrite_unicode
+
             if not gauges:
                 continue
             image = imread_unicode(scene["image"])
             if image is None:
                 raise FileNotFoundError(f"failed to read image: {scene['image']}")
             for gauge in gauges:
+                if task in ("obb", "pose", "text") and not _is_analog(gauge):
+                    continue
                 rect = _crop_rect(annotation, gauge, crop_margin)
                 if rect is None:
                     continue
@@ -446,6 +495,8 @@ def _crnn_samples(annotation: dict) -> list[tuple[list[float], str]]:
     """Return (bbox, text) pairs for every value and unit label on a dial."""
     samples = []
     for gauge in annotation.get("gauges") or []:
+        if not _is_analog(gauge):
+            continue
         for arc in gauge.get("arcs") or []:
             for label in arc.get("labels") or []:
                 content = str(label.get("content", "")).strip()
@@ -460,7 +511,10 @@ def _crnn_samples(annotation: dict) -> list[tuple[list[float], str]]:
 
 
 def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict:
-    from gauge.core.imageio import imread_unicode, imwrite_unicode
+    import cv2
+    from tqdm import tqdm
+
+    from gauge.core.imageio import fit_strip, imread_unicode, imwrite_unicode
 
     splits = {scene["split"] for scene in scenes} | {"train", "val"}
     for split in splits:

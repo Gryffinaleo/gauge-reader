@@ -9,7 +9,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from gauge.synth.constants import ALWAYS_HIDE, GEN_PREFIX, SOURCE_NAMES
+from gauge.synth.constants import ALWAYS_HIDE, DIAL_RADIUS, GEN_PREFIX, SOURCE_NAMES
 from gauge.synth.scene import link
 
 # pointer object name -> (tip vertex index, rest-direction deg, tip radius in world units)
@@ -17,7 +17,9 @@ POINTER_CACHE: dict[str, tuple[int, float, float]] = {}
 
 
 class Instance:
-    """One gauge on the wall: parent empty plus its copied source objects."""
+    """One pressure gauge on the wall: parent empty plus its copied source objects."""
+
+    kind = "analog_dial"
 
     def __init__(self, idx: int, empty, objs: list, dial, pointer, roll: float):
         self.idx = idx
@@ -36,6 +38,14 @@ class Instance:
     @property
     def name(self) -> str:
         return f"g{self.idx}"
+
+    def footprint_local(self) -> list[tuple[float, float, float]]:
+        from gauge.synth.geometry import circle_points
+
+        return [(float(x), float(y), 0.0) for x, y in circle_points(DIAL_RADIUS, 16)]
+
+    def size_metric(self) -> tuple[str, float]:
+        return "diameter", 2.0 * DIAL_RADIUS
 
 
 def spawn_instance(idx: int, xy, roll_deg: float, material_root: Path, rng, font_pool) -> Instance:

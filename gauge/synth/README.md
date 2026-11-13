@@ -1,9 +1,17 @@
-# gauge/synth — synthetic pressure-gauge dataset generator
+# gauge/synth — synthetic multi-type gauge dataset generator
 
-Ported from the SyncG-based work (`tools/syncg` in the pre-refactor tree). The
-generator renders physically-constrained dial gauges in Blender and writes exact
-analytic annotations (ticks, labels with decimal points, pointer angle, dial
-homography, keypoints).
+Renders physically-constrained gauges in Blender and writes exact analytic
+annotations (ticks, labels with decimal points, pointer angle, dial homography,
+keypoints, seven-segment digits, liquid-column height).
+
+Three gauge types are generated, and a regular scene contains at least one of
+each (configurable in `configs/synth.json` → `types` / `require_all_types`):
+
+| `gauge_type` | Implementation | Reading anchor |
+| --- | --- | --- |
+| `analog_dial` | `instances.py` + `dial.py` (Blender scene assets) | dial homography, pointer tip, scale labels |
+| `digital_display` | `gauges/digital.py` (procedural panel meter) | `display_quad`, `char_boxes`, `display_text` |
+| `mercury_thermometer` | `gauges/mercury.py` (procedural glass tube) | `tube_axis`, `column_top`, printed scale |
 
 ## Supported entry point
 
@@ -21,6 +29,18 @@ See the repository README ("构建合成数据集") for Docker/WSLc setup.
 - `bpy` may appear only inside this package (`pip install -e .[synth]`, not
   installed by default). `import gauge.synth` itself stays lightweight.
 - Data crosses the boundary only as files (see `dataset/synth/SCHEMA.md`).
+
+## Modules
+
+- `pipeline.py` — scene composition, spawn loop, render, manifest/progress.
+- `camera.py` — view sampling and placement; containment, polygon spacing and
+  per-type pixel budgets.
+- `annotate.py` — analytic per-type annotation (`annotate_gauge` dispatch).
+- `readout.py` — pure seven-segment / liquid-column math (no `bpy`, unit tested).
+- `gauge_types.py` — sampling of digital and mercury specs (no `bpy`).
+- `meshkit.py` — minimal mesh/material helpers for the procedural types.
+- `gauges/` — `digital.py`, `mercury.py`.
+- `assets.py` — optional adapter for imported `.blend` gauge assets.
 
 ## Interface
 

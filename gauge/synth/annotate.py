@@ -54,8 +54,9 @@ def annotate_instance(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
 
     return {
         "gauge_id": inst.idx,
-        "gauge_type": "pressure",
+        "gauge_type": "analog_dial",
         "unit": inst.unit,
+        "footprint": [[round(float(x), 2), round(float(y), 2)] for x, y in info["poly"]],
         "unit_text": None if unit_bbox is None else {
             "content": inst.unit,
             "bbox": unit_bbox,
@@ -268,3 +269,118 @@ def _instance_view_angle(inst) -> float:
     direction = (cam_pos - dial_pos).normalized()
     cos_angle = max(-1.0, min(1.0, direction.z))
     return math.degrees(math.acos(cos_angle))
+
+
+# --------------------------------------------------------------------------- #
+# Non-analog types
+# --------------------------------------------------------------------------- #
+
+def annotate_gauge(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
+    """Dispatch annotation by gauge type; the analog path is unchanged."""
+    kind = getattr(inst, "kind", "analog_dial")
+    if kind == "analog_dial":
+        return annotate_instance(inst, info, cfg, camera_info)
+    if kind == "digital_display":
+        return _annotate_digital(inst, info, cfg, camera_info)
+    if kind == "mercury_thermometer":
+        return _annotate_mercury(inst, info, cfg, camera_info)
+    raise ValueError(f"unknown gauge_type {kind!r}")
+
+
+def _project_instance_point(inst, point, width: float, height: float):
+    world = inst.empty.matrix_world @ Vector(
+        (float(point[0]), float(point[1]), float(point[2]))
+    )
+    return project_point(world, width, height)
+
+
+def _local_bbox(inst, points, width: float, height: float) -> list[float]:
+    projected = np.array([_project_instance_point(inst, point, width, height) for point in points], dtype=float)
+    bbox = geometry.bbox_of(projected)
+    return [round(float(value), 2) for value in bbox]
+
+
+def _common_fields(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
+    width, height = float(cfg["width"]), float(cfg["height"])
+    x0, y0, x1, y1 = info["bbox"]
+    unit_bbox = _object_bbox_px(inst.unit_text, width, height) if getattr(inst, "unit_text", None) is not None else None
+    return {
+        "gauge_id": inst.idx,
+        "gauge_type": inst.kind,
+        "unit": inst.unit,
+        "unit_text": None if unit_bbox is None else {
+            "content": inst.unit,
+            "bbox": unit_bbox,
+            "role": "unit",
+        },
+        "bbox_2d": [
+            round(float(x0), 2),
+            round(float(y0), 2),
+            round(float(x1 - x0), 2),
+            round(float(y1 - y0), 2),
+        ],
+        "footprint": [[round(float(x), 2), round(float(y), 2)] for x, y in info["poly"]],
+        "viewport": {
+            "view_angle_deg": round(_instance_view_angle(inst), 3),
+            "camera_view_angle_deg": round(camera_info["view_angle"], 3),
+            "azimuth_deg": round(camera_info["azimuth"], 3),
+            "roll_deg": round(camera_info["roll"] + inst.roll, 3),
+            "visibility": round(info["inside"], 4),
+            "truncation": round(1.0 - info["inside"], 4),
+            "occlusion": 0.0,
+        },
+    }
+
+
+def _annotate_digital(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
+    width, height = float(cfg["width"]), float(cfg["height"])
+    spec = inst.spec
+    record = _common_fields(inst, info, cfg, camera_info)
+    record.update(
+        {
+            "display_quad": [
+                [round(float(x), 2), round(float(y), 2)]
+                for x, y in (_project_instance_point(inst, point, width, height) for point in inst.screen_quad)
+            ],
+            "display_text": spec.text,
+            "value": spec.value,
+            "unit": spec.unit,
+            "screen_mode": spec.mode,
+            "overload": bool(spec.overload),
+            "char_boxes": [],
+        }
+    )
+    for cell in inst.cells:
+        if cell["ch"] == " ":
+            continue
+        z = float(getattr(inst, "char_z", 0.006))
+        corners = [
+            (cell["x0"], cell["y0"], z),
+            (cell["x1"], cell["y0"], z),
+            (cell["x1"], cell["y1"], z),
+            (cell["x0"], cell["y1"], z),
+        ]
+        record["char_boxes"].append({"ch": cell["ch"], "bbox": _local_bbox(inst, corners, width, height)})
+    return record
+
+
+def _annotate_mercury(inst, info: dict, cfg: dict, camera_info: dict) -> dict:
+    width, height = float(cfg["width"]), float(cfg["height"])
+    spec = inst.spec
+    record = _common_fields(inst, info, cfg, camera_info)
+    record.update(
+        {
+            "column_top": _round_pt(_project_instance_point(inst, inst.column_top, width, height)),
+            "tube_axis": [
+                _round_pt(_project_instance_point(inst, point, width, height))
+                for point in inst.tube_axis
+            ],
+            "scale_min_pt": _round_pt(_project_instance_point(inst, inst.scale_min_pt, width, height)),
+            "scale_max_pt": _round_pt(_project_instance_point(inst, inst.scale_max_pt, width, height)),
+            "value": round(float(spec.value), 6),
+            "division": round(float(spec.division), 6),
+            "label_step": round(float(spec.division) * max(1, int(spec.label_every)), 6),
+            "range": {"min": float(spec.vmin), "max": float(spec.vmax)},
+        }
+    )
+    return record

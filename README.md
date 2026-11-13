@@ -57,7 +57,7 @@ python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 
 ### 2. 获取数据
 
-采用合成数据集，通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。其中，合成数据集输出包含表盘渲染图及对应的json格式标签，标签中内容包含量程、分度、刻度文本、单位、指针角、关键点等标签信息：
+采用合成数据集，通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。合成数据集同时生成三类仪表——指针式压力表（`analog_dial`）、数显表（`digital_display`）、水银温度计（`mercury_thermometer`），默认每张图三类各至少一个；标签包含量程、分度、刻度文本、单位、指针角、关键点、七段数码字符框、液柱顶端等解析式标注。表型配比与布局在 `configs/synth.json` 的 `types` / `layouts` 中配置：
 
 ```bash
 # pull blender container from docker
@@ -88,10 +88,13 @@ python main.py export-labels --out crnn        # 单独导出，如CRNN
 | 格式 | 输出 | 说明 |
 |---|---|---|
 | `detect` | `dataset/export/detect` | 整图表盘框，class=`gauge`；含无表盘负样本 |
+| `router` | `dataset/export/router` | 整图多类框：`analog_dial` / `digital_display` / `mercury_thermometer`，用于表型路由 |
 | `pose` | `dataset/export/pose` | crop 域，7 关键点 + `kpt_shape: [7,3]` |
 | `obb` | `dataset/export/obb` | crop 域，`scale` / `center` / `pointer` |
 | `text` | `dataset/export/text` | crop 域，刻度与单位文本框，class=`text` |
 | `crnn` | `dataset/export/crnn` | 32×128 灰度条带 + 文本标签（含 `MPa/kPa`） |
+
+`pose` / `obb` / `text` / `crnn` 只导出指针式压力表；数显表与水银温度计目前只参与 `detect` 与 `router`。
 
 ### 4. 训练与验证
 

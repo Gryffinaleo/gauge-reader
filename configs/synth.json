@@ -711,5 +711,74 @@
   "ood": 0.05
  },
  "start_seed": 0,
- "count": 200
+ "count": 200,
+ "types": {
+  "analog_dial": 1,
+  "digital_display": 1,
+  "mercury_thermometer": 1
+ },
+ "require_all_types": true,
+ "layouts": {
+  "analog_dial": {
+   "xy": [
+    -1.35,
+    0.0
+   ],
+   "roll": [
+    -8.0,
+    8.0
+   ],
+   "jitter": 0.08
+  },
+  "digital_display": {
+   "xy": [
+    0.45,
+    0.1
+   ],
+   "roll": [
+    -6.0,
+    6.0
+   ],
+   "jitter": 0.06
+  },
+  "mercury_thermometer": {
+   "xy": [
+    1.95,
+    0.0
+   ],
+   "roll": [
+    -4.0,
+    4.0
+   ],
+   "jitter": 0.05
+  }
+ },
+ "type_size_targets": {
+  "analog_dial": [
+   0.18,
+   0.62
+  ],
+  "digital_display": [
+   0.1,
+   0.36
+  ],
+  "mercury_thermometer": [
+   0.4,
+   0.98
+  ]
+ },
+ "type_min_px": {
+  "analog_dial": 180,
+  "digital_display": 90,
+  "mercury_thermometer": 240
+ },
+ "digital": {
+  "lcd_prob": 0.65,
+  "digits4_prob": 0.62,
+  "overload_prob": 0.03,
+  "blank_prob": 0.02
+ },
+ "mercury": {
+  "label_step_target": 10.0
+ }
 }
