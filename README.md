@@ -132,6 +132,15 @@ python -m tools infer --variant classical --input data/full/clock --output outpu
 python gui/GUI.py
 ```
 
+### 7. Jupyter 工作流
+
+两套 notebook 共用 `tools/notebook.py` 与 `gauge/` 的核心链路，只保留可编辑配置与调用：
+
+- `notebooks/train_validate_synth.ipynb`：合成数据集上的训练 + 验证；`VARIANT` 选择训练/验证 obb 或 pose；
+- `notebooks/infer_real.ipynb`：全新真实图片文件夹上的单图/批量推理、阈值调整与最差结果定位。
+
+在仓库根目录启动 `jupyter lab` / `jupyter notebook`，打开后先改第 1 节的 `VARIANT`、数据集路径与权重路径，再逐格手动运行。notebook 不保存执行输出，训练/验证/推理均由用户自行执行。
+
 ## 关联项目
 
 - [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)

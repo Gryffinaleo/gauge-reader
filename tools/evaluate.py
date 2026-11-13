@@ -105,7 +105,8 @@ def _reason_bucket(reason: str) -> str:
     return "other"
 
 
-def _eval_synth(pipeline, dataset: Path, split: str, limit: int | None) -> dict:
+def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None, *,
+                   collect_errors: bool = False, collect_records: bool = False) -> dict:
     annotations = sorted((dataset / "annotations").glob("*.json"))
     annotations = [path for path in annotations
                    if json.loads(path.read_text(encoding="utf-8")).get("split") == split]
@@ -116,6 +117,7 @@ def _eval_synth(pipeline, dataset: Path, split: str, limit: int | None) -> dict:
         "matched": 0, "accepted": 0, "within_1pct": 0, "errors_fs_pct": [],
         "reasons": Counter(), "seconds": 0.0,
     }
+    records: list[dict] = []
     started = time.perf_counter()
     for annotation_path in annotations:
         record = json.loads(annotation_path.read_text(encoding="utf-8"))
@@ -140,24 +142,35 @@ def _eval_synth(pipeline, dataset: Path, split: str, limit: int | None) -> dict:
                 score = _iou(box, gt_box)
                 if score >= best_iou:
                     pred_index, best_iou = index, score
+            entry = {"file": record["file_name"], "gt": float(gauge["reading"]),
+                     "value": None, "fs_err_pct": None, "rejected": True, "reason": "missed detection"}
             if pred_index is None:
+                records.append(entry)
                 continue
             result["matched"] += 1
             reading = readings[pred_index]
             if reading.rejected or reading.value is None:
+                entry["reason"] = reading.reason
                 result["reasons"][_reason_bucket(reading.reason)] += 1
+                records.append(entry)
                 continue
             result["accepted"] += 1
             span = float(gauge["range"]["max"] - gauge["range"]["min"])
             error = abs(float(reading.value) - float(gauge["reading"])) / max(span, 1e-9) * 100.0
             result["errors_fs_pct"].append(error)
             result["within_1pct"] += int(error <= 1.0)
+            entry.update(value=float(reading.value), fs_err_pct=round(error, 4), rejected=False, reason="")
+            records.append(entry)
     result["seconds"] = round(time.perf_counter() - started, 2)
     result["reasons"] = dict(result["reasons"])
     errors = result.pop("errors_fs_pct")
     result["mae_fs_pct"] = round(float(np.mean(errors)), 4) if errors else None
     result["accept_rate"] = round(result["accepted"] / max(1, result["matched"]), 4)
     result["within_1pct_rate"] = round(result["within_1pct"] / max(1, result["accepted"]), 4)
+    if collect_errors:
+        result["errors_fs_pct"] = [round(error, 4) for error in errors]
+    if collect_records:
+        result["records"] = records
     return result
 
 
@@ -343,7 +356,7 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     splits = ["val", "ood"] if args.split == "both" else [args.split]
     for split in splits:
         key = "synth" if split == "val" else "synth_ood"
-        report[key] = _eval_synth(pipeline, Path(args.synth), split, args.limit)
+        report[key] = evaluate_synth(pipeline, Path(args.synth), split, args.limit)
         print(f"[{key}] {json.dumps(report[key], ensure_ascii=False)}")
     if not args.no_real:
         if Path(args.real_full).is_dir():

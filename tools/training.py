@@ -71,6 +71,34 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     add_export_weight_parser(sub)
 
 
+def _options_parser() -> argparse.ArgumentParser:
+    """Parser with the CLI defaults only, used to build option namespaces for notebooks."""
+    parser = argparse.ArgumentParser(prog="main.py")
+    sub = parser.add_subparsers(dest="command", required=True)
+    add_train_parser(sub)
+    add_val_parser(sub)
+    return parser
+
+
+def _options_namespace(command: str, overrides: dict) -> argparse.Namespace:
+    args = _options_parser().parse_args([command])
+    for key, value in overrides.items():
+        if key not in vars(args):
+            raise SystemExit(f"unknown {command} option: {key}")
+        setattr(args, key, value)
+    return args
+
+
+def train_task(task: str, **overrides) -> Path:
+    """Run one training job with CLI defaults; returns the best checkpoint path."""
+    return cmd_train(_options_namespace("train", {"task": task, **overrides}))
+
+
+def validate_task(task: str, **overrides):
+    """Run one validation job with CLI defaults; returns Ultralytics metrics or CRNN stats."""
+    return cmd_val(_options_namespace("val", {"task": task, **overrides}))
+
+
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("train", help="Train YOLO detect/OBB/pose, the text detector or the CRNN reader")
     p.add_argument("--config", default="configs/train.yaml", help="training config")
@@ -305,7 +333,7 @@ def _crnn_evaluate(net, loader, device, charset: str) -> tuple[float, float, int
     return accuracy, decimal_recall, total
 
 
-def _crnn_train(args: argparse.Namespace, defaults: dict) -> None:
+def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     import torch
     from torch.utils.data import DataLoader
 
@@ -391,9 +419,10 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> None:
     if val_loader is None:
         torch.save(net.state_dict(), weights_out)
     print(f"CRNN checkpoint: {weights_out} (best_acc={best if best >= 0 else 'n/a'})")
+    return weights_out
 
 
-def _crnn_validate(args: argparse.Namespace, defaults: dict) -> None:
+def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     import torch
     from torch.utils.data import DataLoader
     from gauge.stages.scale import _crnn_net_class
@@ -418,14 +447,15 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> None:
     accuracy, decimal_recall, count = _crnn_evaluate(net, loader, device, charset)
     print(f"task=crnn device={device} split={args.split} strips={count} "
           f"val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f}")
+    return {"split": args.split, "strips": count, "val_acc": accuracy,
+            "decimal_recall": decimal_recall}
 
 
-def cmd_train(args: argparse.Namespace) -> None:
+def cmd_train(args: argparse.Namespace) -> Path:
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
     if args.task == "crnn":
-        _crnn_train(args, defaults)
-        return
+        return _crnn_train(args, defaults)
     from gauge.stages.detect import YoloTrainer
 
     data_yaml = repo_path(require_option(pick_option(args.data, defaults, "data"), "--data / tasks.<task>.data"))
@@ -500,14 +530,14 @@ def cmd_train(args: argparse.Namespace) -> None:
     metrics = trainer.validate(data_yaml, str(best), imgsz=imgsz, batch=batch,
                                project=str(val_project), name=name)
     print(f"\nValidation metrics: {metrics}")
+    return best
 
 
-def cmd_val(args: argparse.Namespace) -> None:
+def cmd_val(args: argparse.Namespace):
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
     if args.task == "crnn":
-        _crnn_validate(args, defaults)
-        return
+        return _crnn_validate(args, defaults)
     from ultralytics import YOLO
 
     device = pick_option(args.device, defaults, "device") or "cpu"
@@ -545,6 +575,7 @@ def cmd_val(args: argparse.Namespace) -> None:
         plots=not args.no_plots,
     )
     print(metrics)
+    return metrics
 
 
 def sanitize_model_name(name: str) -> str:

@@ -514,18 +514,28 @@ def _selected_formats(spec: str) -> list[str]:
     return [fmt for fmt in EXPORT_FORMATS if fmt in requested]
 
 
-def cmd_export_labels(args: argparse.Namespace) -> None:
-    formats = _selected_formats(args.out)
-    out_root = Path(args.out_root)
-    scenes = _load_scenes(Path(args.source), args.limit)
-    print(f"scenes={len(scenes)} source={args.source} out_root={out_root}")
+def export_labels(source: str | Path = "dataset/synth", out: str = "all",
+                  out_root: str | Path = EXPORT_ROOT, crop_margin: float = 0.02,
+                  full_frame: bool = False, limit: int | None = None,
+                  crnn_height: int = 32, crnn_width: int = 128) -> None:
+    """Export the synthetic dataset as YOLO / CRNN training labels."""
+    formats = _selected_formats(out)
+    out_root = Path(out_root)
+    scenes = _load_scenes(Path(source), limit)
+    print(f"scenes={len(scenes)} source={source} out_root={out_root}")
     for fmt in formats:
         target = out_root / fmt
         if target.exists():
             shutil.rmtree(target)
         if fmt == "crnn":
-            _export_crnn(scenes, target, args.crnn_height, args.crnn_width)
+            _export_crnn(scenes, target, crnn_height, crnn_width)
         else:
             _export_yolo(scenes, out_root, fmt,
-                         crop_margin=args.crop_margin, full_frame=args.full_frame)
+                         crop_margin=crop_margin, full_frame=full_frame)
     print(f"datasets -> {out_root.resolve()}")
+
+
+def cmd_export_labels(args: argparse.Namespace) -> None:
+    export_labels(args.source, out=args.out, out_root=args.out_root,
+                  crop_margin=args.crop_margin, full_frame=args.full_frame,
+                  limit=args.limit, crnn_height=args.crnn_height, crnn_width=args.crnn_width)
