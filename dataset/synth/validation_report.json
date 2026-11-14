@@ -1,34 +1,8 @@
 {
- "dataset": "E:\\tasks\\gauge-reader\\dataset\\synth",
- "files": 10,
- "ok": 6,
- "failed": 4,
- "gauges": 14,
- "failures": [
-  {
-   "file": "main_000000.json",
-   "errors": [
-    "gauges[0].arcs[0] measured span 94.02 differs from 90.00 by >4 deg"
-   ]
-  },
-  {
-   "file": "main_000001.json",
-   "errors": [
-    "gauges[1].arcs[0] measured span 265.52 differs from 270.00 by >4 deg"
-   ]
-  },
-  {
-   "file": "main_000002.json",
-   "errors": [
-    "gauges[0].arcs[0] measured span 263.64 differs from 270.00 by >4 deg",
-    "gauges[1].arcs[0] measured span 277.48 differs from 270.00 by >4 deg"
-   ]
-  },
-  {
-   "file": "main_000003.json",
-   "errors": [
-    "gauges[0].arcs[0] measured span 274.02 differs from 270.00 by >4 deg"
-   ]
-  }
- ]
+ "dataset": "/root/autodl-fs/gauge-reader/dataset/synth",
+ "files": 4995,
+ "ok": 4995,
+ "failed": 0,
+ "gauges": 7035,
+ "failures": []
 }

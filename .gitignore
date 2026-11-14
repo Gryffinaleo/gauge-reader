@@ -23,8 +23,13 @@ dist/
 !.env.example
 
 # data
-/dataset/synth/
 /dataset/export/
+/dataset/synth/
+/dataset/synth/render.log
+/dataset/synth/stats.json
+/dataset/synth/validation_report.json
+/dataset/inference/
+/dataset/synth-demo/*
 
 # outputs and weights
 /outputs/
@@ -36,7 +41,6 @@ dist/
 # tools and docs
 /references/
 /docs/
-/notebooks/random-scan-generate.ipynb
 
 # system
 .idea/
