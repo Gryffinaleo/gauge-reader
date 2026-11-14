@@ -1,0 +1,263 @@
+"""Render three-type scenes with purchased gauge bodies.
+
+Only appearance is new here: scene setup, camera placement, image composition
+and annotation are the existing implementations from ``gauge.synth``. A scene
+always contains one analog dial, one digital display and one thermometer.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import random
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import bpy
+from mathutils import Vector
+
+from gauge.synth import annotate as annotate_module
+from gauge.synth.camera import log, sample_view_angle, solve_camera
+from gauge.synth.config import assign_split, resolve
+from gauge.synth.dial import build_font_pool
+from gauge.synth.gauge_types import (
+    ANALOG,
+    DIGITAL,
+    GAUGE_TYPES,
+    MERCURY,
+    sample_digital,
+    sample_mercury,
+)
+from gauge.synth.instances import build_pointer_cache
+from gauge.synth.pipeline import report_progress, sample_composition, spawn_gauge
+from gauge.synth.scene import (
+    add_wall,
+    hide_default_objects,
+    hide_sources,
+    purge_generated,
+    scene_setup,
+    setup_world,
+)
+from gauge.synth.spec import parse_catalog
+from gauge.synth_assets.assetlib import load_templates, purge_asset_data
+from gauge.synth_assets.instances import create_asset_digital, create_asset_mercury
+
+MAX_ATTEMPTS = 4
+SCENE_VARIANT = "asset"
+
+
+def generate(cfg: dict) -> Path:
+    """Render ``count`` scenes and return the manifest path."""
+    out_dir = resolve(cfg["output"])
+    (out_dir / "images").mkdir(parents=True, exist_ok=True)
+    (out_dir / "annotations").mkdir(parents=True, exist_ok=True)
+    asset_root = resolve(cfg["asset_root"])
+    catalog = parse_catalog(cfg["catalog"])
+    scene_setup(cfg)
+    build_pointer_cache()
+    font_pool = build_font_pool(asset_root, random.Random(0), int(cfg.get("font_pool", 8)))
+    templates = load_templates(cfg)
+    log(f"asset scenes output={out_dir} library={cfg['asset_library']}")
+    start = int(cfg["start_seed"])
+    count = int(cfg["count"])
+    stats = {"count": 0, "by_type": {}, "by_source": {}, "by_split": {}, "failures": []}
+    manifest_path = out_dir / "manifest.jsonl"
+    started = time.time()
+    report_progress(out_dir, 0, count, started, start, status="starting")
+    with manifest_path.open("w", encoding="utf-8") as manifest:
+        for seed in range(start, start + count):
+            try:
+                row = run_image(cfg, catalog, asset_root, templates, font_pool, seed, out_dir)
+            except Exception as error:  # one failed seed must not stop a batch
+                log("seed", seed, "FAILED", repr(error))
+                stats["failures"].append({"seed": seed, "error": repr(error)})
+                report_progress(
+                    out_dir, stats["count"], count, started, seed,
+                    status="rendering (last seed failed)", failures=len(stats["failures"]),
+                )
+                continue
+            _update_stats(stats, row)
+            manifest.write(
+                json.dumps(
+                    {
+                        "scene_id": row["scene_id"],
+                        "file": f"images/{row['scene_id']}.jpg",
+                        "annotation": f"annotations/{row['scene_id']}.json",
+                        "split": row["split"],
+                        "seed": row["seed"],
+                        "n_gauges": row["n_gauges"],
+                        "gauge_types": row["gauge_types"],
+                        "view_bucket": row["bucket"],
+                        "view_angle_deg": row["view_angle"],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            report_progress(
+                out_dir, stats["count"], count, started, seed,
+                status="done" if stats["count"] == count else "rendering",
+                failures=len(stats["failures"]),
+            )
+    (out_dir / "stats.json").write_text(
+        json.dumps(stats, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    log(f"done generated={stats['count']} failures={len(stats['failures'])}")
+    return manifest_path
+
+
+def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
+              font_pool: list, seed: int, out_dir: Path) -> dict:
+    rng = random.Random(seed)
+    split = assign_split(seed, cfg)
+    purge_generated()
+    hide_sources(True)
+    hide_default_objects()
+    setup_world(asset_root, rng)
+    camera = bpy.data.objects["Camera"]
+    fov_low, fov_high = cfg.get("camera_fov_deg", [35.0, 55.0])
+    camera.data.angle = math.radians(rng.uniform(float(fov_low), float(fov_high)))
+
+    bucket, view_angle = sample_view_angle(cfg, rng)
+    for _attempt in range(MAX_ATTEMPTS):
+        composition = sample_composition(cfg, rng)
+        instances = _create_instances(
+            composition, cfg, catalog, asset_root, templates, font_pool, rng
+        )
+        if rng.random() < float(cfg.get("wall_prob", 0.5)):
+            add_wall(rng, asset_root, cfg)
+        info = solve_camera(
+            cfg, instances, camera, rng, view_angle=view_angle, bucket=bucket
+        )
+        if info is None:
+            _discard_scene()
+            continue
+        bpy.context.view_layer.update()
+        camera_info = {
+            "view_angle": info["view_angle"],
+            "bucket": info["bucket"],
+            "azimuth": info["azimuth"],
+            "roll": info["roll"],
+            "distance": info["distance"],
+        }
+        gauges = [
+            annotate_module.annotate_gauge(instance, metric, cfg, camera_info)
+            for instance, metric in zip(instances, info["metrics"])
+        ]
+        present = sorted({gauge["gauge_type"] for gauge in gauges})
+        missing = set(GAUGE_TYPES) - set(present)
+        if missing:
+            _discard_scene()
+            continue
+        name = f"{SCENE_VARIANT}_{cfg.get('variant', 'main')}_{seed:06d}"
+        image_path = out_dir / "images" / f"{name}.jpg"
+        bpy.context.scene.render.filepath = str(image_path)
+        bpy.ops.render.render(write_still=True)
+        record = {
+            "scene_id": name,
+            "file_name": f"{name}.jpg",
+            "width": int(cfg["width"]),
+            "height": int(cfg["height"]),
+            "split": split,
+            "source": "synth-asset",
+            "variant": SCENE_VARIANT,
+            "seed": seed,
+            "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
+            "gauge_types": present,
+            "camera": {
+                "location": [round(float(value), 4) for value in camera.location],
+                "view_angle_deg": round(info["view_angle"], 3),
+                "azimuth_deg": round(info["azimuth"], 3),
+                "roll_deg": round(info["roll"], 3),
+                "fov_deg": round(math.degrees(float(camera.data.angle)), 3),
+                "distance": round(info["distance"], 4),
+            },
+            "gauges": gauges,
+        }
+        (out_dir / "annotations" / f"{name}.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+        sources = {getattr(instance, "source", "procedural") for instance in instances}
+        _discard_scene()
+        return {
+            "scene_id": name,
+            "split": split,
+            "seed": seed,
+            "n_gauges": len(gauges),
+            "gauge_types": present,
+            "sources": sorted(sources),
+            "bucket": info["bucket"],
+            "view_angle": round(float(info["view_angle"]), 2),
+        }
+    _discard_scene()
+    raise RuntimeError(f"failed to satisfy camera constraints for seed {seed}")
+
+
+def _create_instances(composition, cfg: dict, catalog: list, asset_root: Path,
+                      templates: dict, font_pool: list, rng) -> list:
+    instances = []
+    for idx, (kind, xy, roll) in enumerate(composition):
+        source = _pick_source(cfg, kind, rng)
+        if kind == ANALOG or source == "procedural":
+            instance = spawn_gauge(
+                kind, idx, xy, roll, cfg, catalog, asset_root, font_pool, rng
+            )
+            instance.source = "procedural"
+        elif kind == DIGITAL:
+            instance = create_asset_digital(
+                templates["digital"][source],
+                idx,
+                xy,
+                roll,
+                _digital_spec(rng, cfg),
+                rng,
+                cfg["screen_px"],
+            )
+            instance.source = source
+        elif kind == MERCURY:
+            instance = create_asset_mercury(
+                templates["mercury"][source],
+                idx,
+                xy,
+                roll,
+                sample_mercury(rng, cfg.get("mercury") or {}),
+                rng,
+                font_pool,
+            )
+            instance.source = source
+        else:
+            raise ValueError(f"unknown gauge type: {kind}")
+        instances.append(instance)
+    return instances
+
+
+def _pick_source(cfg: dict, kind: str, rng) -> str:
+    weights = cfg["source_mix"][kind]
+    names = list(weights)
+    return rng.choices(names, weights=[float(weights[name]) for name in names], k=1)[0]
+
+
+def _digital_spec(rng, cfg: dict):
+    spec = sample_digital(rng, cfg.get("digital") or {})
+    allowed = tuple(cfg.get("digital", {}).get("allowed_units", ("V", "mV")))
+    unit = spec.unit if spec.unit in allowed else allowed[0]
+    return replace(spec, unit=unit, mode="lcd")
+
+
+def _discard_scene() -> None:
+    purge_generated()
+    purge_asset_data()
+
+
+def _update_stats(stats: dict, row: dict) -> None:
+    stats["count"] += 1
+    stats["by_split"][row["split"]] = stats["by_split"].get(row["split"], 0) + 1
+    for kind in row["gauge_types"]:
+        stats["by_type"][kind] = stats["by_type"].get(kind, 0) + 1
+    for source in row["sources"]:
+        stats["by_source"][source] = stats["by_source"].get(source, 0) + 1
+
+
+if __name__ == "__main__":
+    raise SystemExit("Run this module through Blender's _blender_entry.py")
