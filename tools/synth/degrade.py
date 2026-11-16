@@ -119,6 +119,8 @@ def degrade_dataset(dataset_dir: Path, config_path: Path) -> int:
     changed = 0
     for annotation_path in tqdm(annotations, desc="degrade", unit="image"):
         record = json.loads(annotation_path.read_text(encoding="utf-8"))
+        if record.get("degradation"):
+            continue
         image_path = dataset_dir / "images" / record["file_name"]
         image = imread_unicode(image_path)
         if image is None:

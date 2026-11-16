@@ -1,4 +1,4 @@
-"""Dataset download, LabelMe conversion and synthetic-label export."""
+"""LabelMe conversion and synthetic-label export."""
 from __future__ import annotations
 
 import argparse
@@ -45,9 +45,6 @@ NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
-    download_parser = sub.add_parser("download", help="Download the real dataset from ModelScope")
-    download_parser.set_defaults(func=run_download)
-
     prepare_parser = sub.add_parser("prepare", help="Convert LabelMe JSON into YOLO detect/obb datasets")
     prepare_parser.add_argument("--dataset", default="data", help="dataset root directory")
     prepare_parser.set_defaults(func=run_prepare)
@@ -57,12 +54,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
     export_parser = sub.add_parser(
-        "export-labels", help="Export the synthetic dataset as YOLO / CRNN training labels"
+        "export-labels", help="Export every synthetic-label format (YOLO and CRNN)"
     )
     export_parser.add_argument("--source", default="dataset/synth", help="generated dataset directory")
-    export_parser.add_argument(
-        "--out", default="all", help="comma-separated: detect,router,pose,obb,text,crnn or all"
-    )
     export_parser.add_argument(
         "--negative-dirs",
         nargs="*",
@@ -70,19 +64,6 @@ def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
         help="extra dataset roots added as empty-label detect negatives",
     )
     export_parser.set_defaults(func=run_export_labels)
-
-
-def run_download(args: argparse.Namespace) -> None:
-    token = os.environ.get("MODELSCOPE_TOKEN")
-    if not token:
-        print("Warning: MODELSCOPE_TOKEN is not set, will attempt anonymous download.")
-    from modelscope import snapshot_download
-    from modelscope.hub.api import HubApi
-
-    if token:
-        HubApi().login(token)
-    path = snapshot_download("ShanghaiSnake/gauge_reader_dataset", repo_type="dataset", local_dir="data")
-    print(f"Download completed: {Path(path).resolve()}")
 
 
 def _rectangle_to_yolo(points, img_w: int, img_h: int) -> str:
@@ -375,20 +356,29 @@ LABEL_BUILDERS = {
 }
 
 
+def _scene_roots(source: Path) -> list[Path]:
+    if not source.is_dir():
+        raise FileNotFoundError(f"dataset root not found: {source}")
+    roots = []
+    if (source / "annotations").is_dir():
+        roots.append(source)
+    roots.extend(sorted(path for path in source.iterdir() if (path / "annotations").is_dir()))
+    if not roots:
+        raise FileNotFoundError(f"annotations directory not found under: {source}")
+    return roots
+
+
 def _load_scenes(source: Path, limit: int | None) -> list[dict]:
-    annotation_dir = source / "annotations"
-    if not annotation_dir.is_dir():
-        raise FileNotFoundError(f"annotations directory not found: {annotation_dir}")
-    files = sorted(annotation_dir.glob("*.json"))
-    if limit is not None:
-        files = files[:limit]
     scenes = []
-    for path in files:
-        annotation = json.loads(path.read_text(encoding="utf-8"))
-        image = source / "images" / annotation["file_name"]
-        if not image.is_file():
-            raise FileNotFoundError(f"image not found: {image}")
-        scenes.append({"annotation": annotation, "image": image, "split": annotation["split"]})
+    for root in _scene_roots(source):
+        for path in sorted((root / "annotations").glob("*.json")):
+            annotation = json.loads(path.read_text(encoding="utf-8"))
+            image = root / "images" / annotation["file_name"]
+            if not image.is_file():
+                raise FileNotFoundError(f"image not found: {image}")
+            scenes.append({"annotation": annotation, "image": image, "split": annotation["split"]})
+            if limit is not None and len(scenes) >= limit:
+                return scenes
     return scenes
 
 
@@ -561,28 +551,17 @@ def _export_crnn(scenes: list[dict], out: Path, height: int, width: int) -> dict
     return counts
 
 
-def _selected_formats(spec: str) -> list[str]:
-    requested = {item.strip().lower() for item in spec.split(",") if item.strip()}
-    if "all" in requested:
-        return list(EXPORT_FORMATS)
-    unknown = requested - set(EXPORT_FORMATS)
-    if unknown:
-        raise SystemExit(f"unknown formats: {sorted(unknown)}; choose from {', '.join(EXPORT_FORMATS)} or all")
-    return [fmt for fmt in EXPORT_FORMATS if fmt in requested]
-
-
-def export_labels(source: str | Path = "dataset/synth", out: str = "all",
+def export_labels(source: str | Path = "dataset/synth",
                   out_root: str | Path = EXPORT_ROOT, crop_margin: float = 0.02,
                   full_frame: bool = False, limit: int | None = None,
                   crnn_height: int = 32, crnn_width: int = 128,
                   negative_dirs: tuple[str, ...] | list[str] | None = None) -> None:
-    """Export the synthetic dataset as YOLO / CRNN training labels."""
-    formats = _selected_formats(out)
+    """Export every supported label format from the synthetic dataset."""
     out_root = Path(out_root)
     scenes = _load_scenes(Path(source), limit)
     negative_paths = tuple(Path(item) for item in (negative_dirs or ()))
     print(f"scenes={len(scenes)} source={source} out_root={out_root}")
-    for fmt in formats:
+    for fmt in EXPORT_FORMATS:
         target = out_root / fmt
         if target.exists():
             shutil.rmtree(target)
@@ -596,6 +575,6 @@ def export_labels(source: str | Path = "dataset/synth", out: str = "all",
 
 
 def run_export_labels(args: argparse.Namespace) -> None:
-    export_labels(args.source, out=args.out, out_root=EXPORT_ROOT,
+    export_labels(args.source, out_root=EXPORT_ROOT,
                   crop_margin=0.02, full_frame=False, limit=None,
                   crnn_height=32, crnn_width=128, negative_dirs=args.negative_dirs)

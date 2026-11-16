@@ -1,6 +1,12 @@
 {
   "output": "dataset/synth",
   "mode": "multi",
+  "mode_outputs": {
+    "gauge": "dataset/synth/gauge",
+    "digital": "dataset/synth/digital",
+    "thermometer": "dataset/synth/thermometer",
+    "multi": "dataset/synth/multi"
+  },
   "n_gauges": {"1": 0.6, "2": 0.3, "3": 0.1},
   "mode_layouts": {
     "gauge": {"xy": [0.0, 0.0], "roll": [-8.0, 8.0], "jitter": 0.06},

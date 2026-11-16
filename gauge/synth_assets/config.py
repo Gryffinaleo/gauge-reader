@@ -51,7 +51,7 @@ def load_config(
     cfg["asset_library"] = str(resolve(cfg["asset_library"]))
     cfg["count"] = int(count) if count is not None else int(cfg["count"])
     cfg["start_seed"] = int(start) if start is not None else int(cfg["start_seed"])
-    cfg["output"] = _resolve_output(cfg, out)
+    cfg["output"] = _resolve_output(cfg, selected_mode, out)
     validate_config(cfg)
     _validate_mode_config(cfg)
     return cfg
@@ -64,8 +64,11 @@ def _resolve_mode(mode: str | None, overlay: dict) -> str:
     return selected_mode
 
 
-def _resolve_output(cfg: dict, out: str | Path | None) -> str:
-    return str(out) if out is not None else str(cfg["output"])
+def _resolve_output(cfg: dict, mode: str, out: str | Path | None) -> str:
+    if out is not None:
+        return str(out)
+    outputs = cfg.get("mode_outputs") or {}
+    return str(outputs.get(mode) or Path(cfg["output"]) / mode)
 
 
 def _validate_mode_config(cfg: dict) -> None:

@@ -37,7 +37,8 @@ Usage: bash build_dataset.sh [options]
 
   --count N          number of scenes to render (default: config 'count')
   --start N          first seed (default: config 'start_seed')
-  --out DIR          output directory (default: config 'output' = dataset/synth)
+  --out DIR          output override (default: per-mode path from config,
+                     e.g. dataset/synth/gauge)
   --variant NAME     main (default) or decimal
   --mode NAME        gauge (pressure only), digital, thermometer or multi (all three);
                      omit to keep the legacy synthetic pipeline
@@ -56,9 +57,9 @@ Usage: bash build_dataset.sh [options]
 Environment: SYNTH_IMAGE, SYNTH_ENGINE, SYNTH_BLENDER, REPO_WIN, PYTHON.
 
 Only images, annotations, manifest, progress, stats, render.log and the validation
-report are written under the output directory; images are gitignored. Different
---mode runs share dataset/synth by default and are distinguished by the scene-id
-prefix (gauge_/digital_/thermometer_/multi_); use --out to keep them apart.
+report are written under the output directory; images are gitignored. Each mode
+defaults to its own subdirectory (dataset/synth/<mode>), so different modes can
+coexist; rerunning the same command resumes from existing complete scenes.
 EOF
 }
 
@@ -272,14 +273,20 @@ to_native() {
   esac
 }
 
-# Default output dir comes from the config so it always matches what the generator writes.
+# Default output comes from the config so it always matches what the generator writes.
 if [[ -z "$OUT" && -n "$PY" ]]; then
-  OUT="$("$PY" - "$CONFIG" <<'PY'
-import json, sys
-try:
-    print(json.load(open(sys.argv[1], encoding="utf-8")).get("output", "dataset/synth"))
-except Exception:
-    print("dataset/synth")
+  OUT="$("$PY" - "$CONFIG" "$MODE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+mode = sys.argv[2]
+if mode:
+    outputs = data.get("mode_outputs") or {}
+    print(outputs.get(mode) or Path(data.get("output", "dataset/synth")) / mode)
+else:
+    print(data.get("output", "dataset/synth"))
 PY
 )"
 fi

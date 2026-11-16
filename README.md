@@ -66,30 +66,28 @@ python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 | `thermometer` | 水银温度计 |
 | `multi` | 三类各至少一个 |
 
-不传 `--mode` 时保留旧的纯合成流程。四种模式的 Blender 资产统一位于 `dataset/blender_project`，默认渲染图与标签都写入 `dataset/synth`；不同模式的文件名带模式前缀，可追加到同一数据集。表型配比与布局在 `configs/synth.json` / `configs/synth_assets.json` 中配置：
+不传 `--mode` 时保留旧的纯合成流程。四种模式的 Blender 资产统一位于 `dataset/blender_project`，渲染图与标签默认写入 `dataset/synth/<mode>`（`gauge` / `digital` / `thermometer` / `multi`）；重复执行同一命令会跳过已完成的场景，实现断点续跑。表型配比与布局在 `configs/synth.json` / `configs/synth_assets.json` 中配置：
 
 ```bash
 # 建议在wslc运行前，将wslc的默认容器存储地址进行修改
 # 参考https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings
 
 bash build_dataset.sh --count 200 --mode multi --engine blender --device optix
-bash build_dataset.sh --count 200 --out dataset/synth --mode gauge
-python gauge/synth/validate.py --dataset dataset/synth
+bash build_dataset.sh --count 200 --mode gauge
+python gauge/synth/validate.py --dataset dataset/synth/multi
 ```
 
-`--out` 只用于显式分开不同实验；默认值来自配置，始终是 `dataset/synth`。
+`--out` 只用于显式覆盖默认分类目录；不传时由 `configs/synth_assets.json` 的 `mode_outputs` 决定。断点续跑会复用已有的 `images/`、`annotations/`、`manifest.jsonl` 与 `stats.json`。
 
 ### 3. 导出训练标签
 
-`--out` 用于选择要导出的格式：
+命令固定导出全部格式，不再支持选择性输出：
 
 ```bash
-python main.py export-labels --out all         # 所有格式
-python main.py export-labels --out detect,obb  # 选定格式
-python main.py export-labels --out crnn        # 单独导出，如CRNN
+python main.py export-labels
 ```
 
-默认从 `dataset/synth` 读取，按对应导出格式输出到 `dataset/export/`。
+默认从 `dataset/synth` 读取（自动包含 `gauge` / `digital` / `thermometer` / `multi` 子目录），按对应格式输出到 `dataset/export/`。
 
 | 格式 | 输出 | 说明 |
 |---|---|---|
@@ -175,7 +173,7 @@ python main.py diagnose --input dataset/inference --profile real \
 
 ```text
 tools/
-  data/      数据集下载、LabelMe 转换、训练标签导出
+  data/      LabelMe 转换、训练标签导出
   synth/     合成数据的主机侧处理：表盘贴图清洗、光度退化
   net/       模型训练/验证/推理/评测/诊断/权重校验
   notebook.py  notebook 共用的薄封装
@@ -187,7 +185,6 @@ tools/
 
 - [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)
 - [Blender](https://www.blender.org/)
-- [ModelScope](https://modelscope.cn/datasets/ShanghaiSnake/gauge_reader_dataset)
 - [SyncG](https://github.com/SKYWOWDYH/SyncG)
 
 ## 贡献

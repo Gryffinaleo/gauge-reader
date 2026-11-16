@@ -13,8 +13,9 @@ seven-segment digits, liquid-column height).
 | `mercury_thermometer` | `gauges/mercury.py` or a purchased body via `gauge.synth_assets` | `tube_axis`, `column_top`, printed scale |
 
 The purchased-asset generator supports four modes: `gauge`, `digital`,
-`thermometer` and `multi`. Its assets live in `dataset/blender_project`; both
-generators write to `dataset/synth` by default.
+`thermometer` and `multi`. Its assets live in `dataset/blender_project`; each
+mode writes to `dataset/synth/<mode>`. Rerunning a command skips scenes whose
+image and annotation already exist, so interrupted batches resume safely.
 
 ## Supported entry point
 
@@ -43,6 +44,7 @@ See the repository README for Docker/WSLc setup.
 - `meshkit.py` — minimal mesh/material helpers for the procedural types.
 - `gauges/` — `digital.py`, `mercury.py`.
 - `_blender_entry.py` — Blender `-P` entry point used by `build_dataset.sh`.
+- `checkpoint.py` — idempotent scene detection and stats persistence for resume.
 
 ## Outputs
 

@@ -116,23 +116,30 @@ def check_export(export_dir: str | Path) -> dict[str, bool]:
 
 def dataset_summary(synth_dir: str | Path) -> dict[str, Any]:
     root = Path(synth_dir)
+    roots = [root]
+    if root.is_dir() and not (root / "annotations").is_dir():
+        roots = sorted(path for path in root.iterdir() if (path / "annotations").is_dir())
     summary: dict[str, Any] = {
         "dir": str(root),
         "exists": root.is_dir(),
-        "images": len(list((root / "images").glob("*.jpg"))) if (root / "images").is_dir() else 0,
-        "annotations": (len(list((root / "annotations").glob("*.json")))
-                        if (root / "annotations").is_dir() else 0),
+        "images": sum(len(list((path / "images").glob("*.jpg")))
+                      for path in roots if (path / "images").is_dir()),
+        "annotations": sum(len(list((path / "annotations").glob("*.json")))
+                           for path in roots if (path / "annotations").is_dir()),
         "splits": {},
         "validation_failed": None,
     }
-    stats_path = root / "stats.json"
-    if stats_path.is_file():
-        stats = json.loads(stats_path.read_text(encoding="utf-8"))
-        summary["splits"] = stats.get("by_split") or {}
-    report_path = root / "validation_report.json"
-    if report_path.is_file():
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        summary["validation_failed"] = int(report.get("failed", 0))
+    for path in roots:
+        stats_path = path / "stats.json"
+        if stats_path.is_file():
+            stats = json.loads(stats_path.read_text(encoding="utf-8"))
+            for split, count in (stats.get("by_split") or {}).items():
+                summary["splits"][split] = summary["splits"].get(split, 0) + int(count)
+        report_path = path / "validation_report.json"
+        if report_path.is_file():
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            failed = int(report.get("failed", 0))
+            summary["validation_failed"] = (summary["validation_failed"] or 0) + failed
     return summary
 
 

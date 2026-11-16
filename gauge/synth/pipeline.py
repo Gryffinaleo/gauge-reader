@@ -20,6 +20,7 @@ from mathutils import Vector
 
 from gauge.synth import annotate as annotate_mod
 from gauge.synth.camera import log, place_camera, sample_view_angle, solve_camera
+from gauge.synth.checkpoint import load_stats, scene_complete, write_stats
 from gauge.synth.config import assign_split, resolve
 from gauge.synth.dial import build_dial, build_font_pool
 from gauge.synth.gauges import create_digital, create_mercury
@@ -364,7 +365,7 @@ def generate(cfg: dict) -> Path:
     start = int(cfg["start_seed"])
     count = int(cfg["count"])
 
-    stats = {
+    default_stats = {
         "count": 0,
         "by_bucket": {},
         "by_type": {},
@@ -374,19 +375,35 @@ def generate(cfg: dict) -> Path:
         "by_split": {},
         "failures": [],
     }
+    stats = load_stats(out_dir / "stats.json") or default_stats
+    for key, value in default_stats.items():
+        stats.setdefault(key, value)
+    stats.setdefault("failures", [])
+    variant = str(cfg.get("variant", "main"))
     manifest_path = out_dir / "manifest.jsonl"
+    stats_path = out_dir / "stats.json"
     started = time.time()
     progress_path = Path(cfg["progress_path"]) if cfg.get("progress_path") else None
     report_progress(out_dir, 0, count, started, start, status="starting", extra=progress_path)
-    with manifest_path.open("w", encoding="utf-8") as manifest:
+    done = 0
+    with manifest_path.open("a", encoding="utf-8") as manifest:
         for seed in range(start, start + count):
+            scene_id = f"{variant}_{seed:06d}"
+            image_path = out_dir / "images" / f"{scene_id}.jpg"
+            annotation_path = out_dir / "annotations" / f"{scene_id}.json"
+            if scene_complete(image_path, annotation_path):
+                done += 1
+                report_progress(out_dir, done, count, started, seed, status="resuming",
+                                failures=len(stats["failures"]), extra=progress_path)
+                continue
             try:
                 row = run_image(cfg, catalog, asset_root, font_pool, seed, out_dir)
             except Exception as exc:  # keep going; record the failure
                 log("seed", seed, "FAILED", repr(exc))
                 stats["failures"].append({"seed": seed, "error": repr(exc)})
                 traceback.print_exc()
-                report_progress(out_dir, stats["count"], count, started, seed,
+                write_stats(stats_path, stats)
+                report_progress(out_dir, done, count, started, seed,
                                 status="rendering (last seed failed)",
                                 failures=len(stats["failures"]), extra=progress_path)
                 continue
@@ -421,10 +438,12 @@ def generate(cfg: dict) -> Path:
                 )
                 + "\n"
             )
-            report_progress(out_dir, stats["count"], count, started, seed,
-                            status="done" if stats["count"] == count else "rendering",
+            write_stats(stats_path, stats)
+            done += 1
+            report_progress(out_dir, done, count, started, seed,
+                            status="done" if done == count else "rendering",
                             failures=len(stats["failures"]), extra=progress_path)
 
-    (out_dir / "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=1), encoding="utf-8")
-    log(f"done generated={stats['count']} failures={len(stats['failures'])} -> {out_dir}")
+    write_stats(stats_path, stats)
+    log(f"done generated={stats['count']} processed={done} failures={len(stats['failures'])} -> {out_dir}")
     return manifest_path

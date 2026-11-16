@@ -20,6 +20,7 @@ from mathutils import Vector
 
 from gauge.synth import annotate as annotate_module
 from gauge.synth.camera import log, sample_view_angle, scene_extent, solve_camera
+from gauge.synth.checkpoint import load_stats, scene_complete, write_stats
 from gauge.synth.config import assign_split, resolve
 from gauge.synth.dial import build_font_pool
 from gauge.synth.gauge_types import (
@@ -66,7 +67,7 @@ def generate(cfg: dict) -> Path:
     log(f"mode={mode} output={out_dir} templates={sorted(templates['digital']) + sorted(templates['mercury'])}")
     start = int(cfg["start_seed"])
     count = int(cfg["count"])
-    stats = {
+    default_stats = {
         "count": 0,
         "mode": mode,
         "by_type": {},
@@ -75,18 +76,34 @@ def generate(cfg: dict) -> Path:
         "by_n_gauges": {},
         "failures": [],
     }
+    stats = load_stats(out_dir / "stats.json") or default_stats
+    for key, value in default_stats.items():
+        stats.setdefault(key, value)
+    stats.setdefault("failures", [])
+    stats["mode"] = mode
     manifest_path = out_dir / "manifest.jsonl"
+    stats_path = out_dir / "stats.json"
     started = time.time()
     report_progress(out_dir, 0, count, started, start, status="starting")
-    with manifest_path.open("w", encoding="utf-8") as manifest:
+    done = 0
+    with manifest_path.open("a", encoding="utf-8") as manifest:
         for seed in range(start, start + count):
+            scene_id = f"{mode}_{seed:06d}"
+            image_path = out_dir / "images" / f"{scene_id}.jpg"
+            annotation_path = out_dir / "annotations" / f"{scene_id}.json"
+            if scene_complete(image_path, annotation_path):
+                done += 1
+                report_progress(out_dir, done, count, started, seed, status="resuming",
+                                failures=len(stats["failures"]))
+                continue
             try:
                 row = run_image(cfg, catalog, asset_root, templates, font_pool, seed, out_dir)
             except Exception as error:  # one failed seed must not stop a batch
                 log("seed", seed, "FAILED", repr(error))
                 stats["failures"].append({"seed": seed, "error": repr(error)})
+                write_stats(stats_path, stats)
                 report_progress(
-                    out_dir, stats["count"], count, started, seed,
+                    out_dir, done, count, started, seed,
                     status="rendering (last seed failed)", failures=len(stats["failures"]),
                 )
                 continue
@@ -109,15 +126,16 @@ def generate(cfg: dict) -> Path:
                 )
                 + "\n"
             )
+            write_stats(stats_path, stats)
+            done += 1
             report_progress(
-                out_dir, stats["count"], count, started, seed,
-                status="done" if stats["count"] == count else "rendering",
+                out_dir, done, count, started, seed,
+                status="done" if done == count else "rendering",
                 failures=len(stats["failures"]),
             )
-    (out_dir / "stats.json").write_text(
-        json.dumps(stats, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    log(f"done mode={mode} generated={stats['count']} failures={len(stats['failures'])}")
+
+    write_stats(stats_path, stats)
+    log(f"done mode={mode} generated={stats['count']} processed={done} failures={len(stats['failures'])}")
     return manifest_path
 
 

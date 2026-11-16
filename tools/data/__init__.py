@@ -1,1 +1,1 @@
-"""Dataset acquisition, conversion and training-label export."""
+"""Local dataset conversion and synthetic training-label export."""
