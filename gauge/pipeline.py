@@ -165,9 +165,11 @@ class GaugeReadingPipeline:
             return reading
 
         started = time.perf_counter()
-        cal, value, reason = calibration.run_calibration(pointer_pose, marks, self.cfg, dial_geometry)
+        calibration_result, value, reason = calibration.run_calibration(
+            pointer_pose, marks, self.cfg, dial_geometry
+        )
         timings["calibration_ms"] = _elapsed_ms(started)
-        reading.calibration = cal
+        reading.calibration = calibration_result
         if value is None:
             reading.rejected = True
             reading.reason = reason
