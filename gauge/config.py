@@ -7,6 +7,7 @@ from typing import Any
 
 import yaml
 
+from gauge.core.merge import deep_merge
 from gauge.core.types import SOURCE_REGISTRY, ScaleMark
 
 DEFAULT_REGISTRY_ENTRIES: dict = {
@@ -140,11 +141,11 @@ class Config(dict):
         data = copy.deepcopy(DEFAULTS)
         loaded = _read_yaml(cfg_path)
         variants = loaded.pop("variants", {}) or {}
-        _deep_update(data, loaded)
+        deep_merge(data, loaded)
         selected = variant or data.get("variant") or "obb"
         if selected not in variants:
             raise ValueError(f"unknown pipeline variant {selected!r}; available: {', '.join(sorted(variants))}")
-        _deep_update(data["stages"], variants[selected].get("stages", {}))
+        deep_merge(data["stages"], variants[selected].get("stages", {}))
         data["variant"] = selected
         return cls(data)
 
@@ -154,14 +155,6 @@ def _read_yaml(path: str | Path) -> dict:
     if not isinstance(data, dict):
         raise ValueError(f"config must be a mapping: {path}")
     return data
-
-
-def _deep_update(base: dict, override: dict) -> None:
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            _deep_update(base[key], value)
-        else:
-            base[key] = value
 
 
 def registry_entries(cfg) -> dict:

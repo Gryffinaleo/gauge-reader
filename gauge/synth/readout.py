@@ -130,14 +130,6 @@ def format_display(value: float, decimals: int, digits: int, blank_leading: bool
     return text
 
 
-def text_to_number(text: str) -> float:
-    """Parse a display string, rejecting overload/blank screens."""
-    cleaned = str(text).replace(" ", "")
-    if not cleaned or cleaned in {"OL", "-"} or cleaned.strip("-") == "":
-        raise ValueError(f"display text is not a number: {text!r}")
-    return float(cleaned)
-
-
 def fraction_of_span(value: float, vmin: float, vmax: float) -> float:
     """Position of ``value`` inside ``[vmin, vmax]``, clamped to [0, 1]."""
     span = float(vmax) - float(vmin)

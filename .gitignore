@@ -9,14 +9,6 @@ venv/
 build/
 dist/
 
-# caches
-.pytest_cache/
-.pytest_tmp/
-.pycache_probe/
-.tmp_probe/
-.screenshot_check/
-.test_tmp/
-
 # env
 .env
 .env.*
@@ -29,8 +21,6 @@ dist/
 /dataset/synth/stats.json
 /dataset/synth/validation_report.json
 /dataset/inference/
-/dataset/synth-demo/*
-/dataset/synth_*/
 
 # outputs and weights
 /outputs/

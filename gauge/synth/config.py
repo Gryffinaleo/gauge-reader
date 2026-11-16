@@ -6,8 +6,11 @@ against the repository root, never the current working directory.
 """
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
+
+from gauge.core.merge import deep_merge
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "synth.json"
@@ -109,7 +112,7 @@ def load_config(
     device: str | None = None,
 ) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    cfg = _deep_merge(DEFAULTS, data)
+    cfg = deep_merge(copy.deepcopy(DEFAULTS), data)
     if out is not None:
         cfg["output"] = str(out)
     if count is not None:
@@ -121,21 +124,11 @@ def load_config(
     if device is not None:
         cfg["device"] = str(device).lower()
     cfg.setdefault("variant", "main")
-    _validate(cfg)
+    validate_config(cfg)
     return cfg
 
 
-def _deep_merge(base: dict, override: dict) -> dict:
-    merged = dict(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _deep_merge(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
-
-
-def _validate(cfg: dict) -> None:
+def validate_config(cfg: dict) -> None:
     variant = cfg["variant"]
     if variant not in SUPPORTED_VARIANTS:
         raise ValueError(

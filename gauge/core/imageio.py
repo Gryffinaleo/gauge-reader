@@ -11,9 +11,10 @@ def imread_unicode(path: str | Path) -> np.ndarray | None:
         return None
     return cv2.imdecode(buf, cv2.IMREAD_COLOR)
 
-def imwrite_unicode(path: str | Path, image: np.ndarray) -> bool:
+def imwrite_unicode(path: str | Path, image: np.ndarray, quality: int | None = None) -> bool:
     ext = Path(path).suffix.lower() or ".png"
-    ok, buf = cv2.imencode(ext, image)
+    params = [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)] if quality is not None else []
+    ok, buf = cv2.imencode(ext, image, params)
     if not ok:
         return False
     buf.tofile(str(path))
@@ -24,7 +25,7 @@ def fit_strip(gray: np.ndarray, height: int, width: int) -> np.ndarray:
 
     The strip is resized to the target height with the width scaled
     proportionally, then right-padded with edge replication. Training
-    (``tools/dataset.py``) and inference (``CrnnRecognizer``) share this
+    (``tools/data/dataset.py``) and inference (``CrnnRecognizer``) share this
     function so both see the same crop geometry.
     """
     src_h, src_w = gray.shape[:2]

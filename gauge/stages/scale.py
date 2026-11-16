@@ -10,7 +10,7 @@ import numpy as np
 from gauge.config import pick_entry, registry_marks
 from gauge.core.imageio import fit_strip
 from gauge.core.polar import angle_diff_deg, unwrap_ring
-from gauge.core.types import SOURCE_CRNN, SOURCE_REGISTRY, ScaleMark
+from gauge.core.types import SOURCE_CRNN, SOURCE_NONE, SOURCE_REGISTRY, ScaleMark
 
 logger = logging.getLogger(__name__)
 
@@ -451,13 +451,13 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
         trace["unit"] = unit
     return kept, unit
 
-def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict,
+def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict,
                      trace: dict | None = None) -> tuple[list[ScaleMark], str, str | None]:
     """Return (marks, source, unit); source is "crnn", "registry" or "none"."""
     mode = cfg.get("stages.calibration.scale_source")
     engine = cfg.get("stages.scale.engine")
     marks: list[ScaleMark] = []
-    source = "none"
+    source = SOURCE_NONE
     unit = None
 
     if engine == SOURCE_CRNN and mode in ("auto", SOURCE_CRNN):
@@ -472,7 +472,7 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict,
                 source = SOURCE_CRNN
 
     if not marks and mode in ("auto", SOURCE_REGISTRY):
-        entry = pick_entry(reg, cfg)
+        entry = pick_entry(registry, cfg)
         if entry:
             marks = registry_marks(entry)
             source = SOURCE_REGISTRY

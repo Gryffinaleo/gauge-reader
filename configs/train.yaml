@@ -1,5 +1,6 @@
 # Training config for `python main.py train` and `python main.py val`.
-# These are defaults only: every value can still be overridden on the CLI.
+# This file is the single source of truth for every training hyperparameter;
+# the CLI only selects the task, so an experiment is reproducible from this file.
 # Run artifacts always go under `project` / `val_project`; the default Ultralytics
 # `runs/` directory is never used.
 device: cpu

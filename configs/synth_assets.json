@@ -1,12 +1,6 @@
 {
-  "output": "dataset/synth-demo/export-image",
+  "output": "dataset/synth",
   "mode": "multi",
-  "mode_outputs": {
-    "gauge": "dataset/synth_gauge",
-    "digital": "dataset/synth_digital",
-    "thermometer": "dataset/synth_thermometer",
-    "multi": "dataset/synth_multi"
-  },
   "n_gauges": {"1": 0.6, "2": 0.3, "3": 0.1},
   "mode_layouts": {
     "gauge": {"xy": [0.0, 0.0], "roll": [-8.0, 8.0], "jitter": 0.06},
@@ -14,7 +8,7 @@
     "thermometer": {"xy": [0.0, 0.0], "roll": [-4.0, 4.0], "jitter": 0.03}
   },
   "count": 10,
-  "asset_library": "dataset/synth-demo/blender-project",
+  "asset_library": "dataset/blender_project",
   "screen_px": [768, 384],
   "samples": 16,
   "max_bounces": 4,
@@ -68,7 +62,7 @@
     },
     "mercury": {
       "asset_glass": {
-        "blend": "温度计/thermometer.blend",
+        "blend": "thermometer/thermometer.blend",
         "objects": [
           "Thermometer",
           "Torus.002",

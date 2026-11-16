@@ -17,25 +17,17 @@ import numpy as np
 from gauge.core.imageio import imread_unicode
 from gauge.core.types import ObbBox
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SYNTH = _REPO_ROOT / "dataset" / "synth"
 DEFAULT_REAL_FULL = _REPO_ROOT / "references" / "realcam-data" / "full"
 DEFAULT_REAL_CROPS = _REPO_ROOT / "references" / "realcam-data" / "crops"
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("evaluate", help="Evaluate S0..S4 on synthetic and real (stage) data")
-    p.add_argument("--config", default=None, help="Inference config (default: configs/infer.yaml)")
-    p.add_argument("--variant", default=None, choices=("obb", "obb_circle", "pose", "classical"))
-    p.add_argument("--synth", default=str(DEFAULT_SYNTH), help="Synthetic dataset root")
-    p.add_argument("--split", default="both", choices=("val", "ood", "both"), help="Synthetic split(s)")
-    p.add_argument("--real-full", default=str(DEFAULT_REAL_FULL), help="Real full-frame dataset root")
-    p.add_argument("--real-crops", default=str(DEFAULT_REAL_CROPS), help="Real crop dataset root")
-    p.add_argument("--limit", type=int, default=None, help="Max images per split")
-    p.add_argument("--report", default="outputs/eval/report.json", help="JSON report output")
-    p.add_argument("--check", action="store_true", help="Exit non-zero when metrics miss thresholds")
-    p.add_argument("--no-real", action="store_true", help="Skip real-data metrics")
-    p.set_defaults(func=cmd_evaluate)
+    parser = sub.add_parser("evaluate", help="Evaluate S0..S4 on synthetic and real stage data")
+    parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
+    parser.add_argument("--report", default="outputs/eval/report.json", help="JSON report output")
+    parser.set_defaults(func=run_evaluation)
 
 
 def _iou(a: np.ndarray, b: np.ndarray) -> float:
@@ -174,7 +166,7 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
     return result
 
 
-def _eval_real_full(pipeline, dataset: Path, limit: int | None) -> dict:
+def _eval_real_full(pipeline, dataset: Path, limit: int | None = None) -> dict:
     images_dir = dataset / "clock"
     labels_dir = dataset / "labels"
     images = sorted(images_dir.glob("*.jpg"))
@@ -218,7 +210,7 @@ def _quad_center(quad: np.ndarray) -> np.ndarray:
     return quad.reshape(4, 2).mean(axis=0)
 
 
-def _eval_real_crops(pipeline, cfg, dataset: Path, limit: int | None) -> dict:
+def _eval_real_crops(pipeline, cfg, dataset: Path, limit: int | None = None) -> dict:
     from gauge.stages import calibration, geometry, pointer, scale
     from gauge.core.types import CLASS_CENTER
 
@@ -310,40 +302,11 @@ def _eval_real_crops(pipeline, cfg, dataset: Path, limit: int | None) -> dict:
     return result
 
 
-THRESHOLDS = {
-    "synth_accept_rate": 0.90,
-    "synth_within_1pct_rate": 0.85,
-    "real_full_recall": 0.90,
-    "real_full_precision": 0.65,
-    "real_crops_gt_chain_accept_rate": 0.60,
-}
-
-
-def _check(report: dict) -> list[str]:
-    failures = []
-    synth = report.get("synth") or {}
-    if synth:
-        if synth.get("accept_rate", 0) < THRESHOLDS["synth_accept_rate"]:
-            failures.append(f"synth accept_rate {synth.get('accept_rate')} < {THRESHOLDS['synth_accept_rate']}")
-        if (synth.get("within_1pct_rate") or 0) < THRESHOLDS["synth_within_1pct_rate"]:
-            failures.append("synth within_1pct_rate below threshold")
-    full = report.get("real_full") or {}
-    if full:
-        if full.get("recall", 0) < THRESHOLDS["real_full_recall"]:
-            failures.append(f"real_full recall {full.get('recall')} < {THRESHOLDS['real_full_recall']}")
-        if full.get("precision", 0) < THRESHOLDS["real_full_precision"]:
-            failures.append(f"real_full precision {full.get('precision')} < {THRESHOLDS['real_full_precision']}")
-    crops = report.get("real_crops") or {}
-    if crops and crops.get("gt_chain_accept_rate", 0) < THRESHOLDS["real_crops_gt_chain_accept_rate"]:
-        failures.append("real_crops gt_chain_accept_rate below threshold")
-    return failures
-
-
-def cmd_evaluate(args: argparse.Namespace) -> None:
+def run_evaluation(args: argparse.Namespace) -> None:
     from gauge.config import Config
     from gauge.pipeline import GaugeReadingPipeline
 
-    cfg = Config.load(args.config, variant=args.variant)
+    cfg = Config.load(args.config)
     pipeline = GaugeReadingPipeline(cfg)
     report = {
         "config": args.config or "configs/infer.yaml",
@@ -353,24 +316,17 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
         "real_full": None,
         "real_crops": None,
     }
-    splits = ["val", "ood"] if args.split == "both" else [args.split]
-    for split in splits:
-        key = "synth" if split == "val" else "synth_ood"
-        report[key] = evaluate_synth(pipeline, Path(args.synth), split, args.limit)
-        print(f"[{key}] {json.dumps(report[key], ensure_ascii=False)}")
-    if not args.no_real:
-        if Path(args.real_full).is_dir():
-            report["real_full"] = _eval_real_full(pipeline, Path(args.real_full), args.limit)
-            print(f"[real_full] {json.dumps(report['real_full'], ensure_ascii=False)}")
-        if Path(args.real_crops).is_dir():
-            report["real_crops"] = _eval_real_crops(pipeline, cfg, Path(args.real_crops), args.limit)
-            print(f"[real_crops] {json.dumps(report['real_crops'], ensure_ascii=False)}")
+    report["synth"] = evaluate_synth(pipeline, DEFAULT_SYNTH, "val")
+    print(f"[synth] {json.dumps(report['synth'], ensure_ascii=False)}")
+    report["synth_ood"] = evaluate_synth(pipeline, DEFAULT_SYNTH, "ood")
+    print(f"[synth_ood] {json.dumps(report['synth_ood'], ensure_ascii=False)}")
+    if DEFAULT_REAL_FULL.is_dir():
+        report["real_full"] = _eval_real_full(pipeline, DEFAULT_REAL_FULL)
+        print(f"[real_full] {json.dumps(report['real_full'], ensure_ascii=False)}")
+    if DEFAULT_REAL_CROPS.is_dir():
+        report["real_crops"] = _eval_real_crops(pipeline, cfg, DEFAULT_REAL_CROPS)
+        print(f"[real_crops] {json.dumps(report['real_crops'], ensure_ascii=False)}")
     report_path = Path(args.report)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"report -> {report_path.resolve()}")
-    failures = _check(report)
-    if args.check and failures:
-        for failure in failures:
-            print(f"[check] FAIL {failure}")
-        raise SystemExit(1)

@@ -197,15 +197,10 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
 
     for _attempt in range(MAX_ATTEMPTS):
         composition = sample_composition(cfg, rng)
-        instances = []
-        try:
-            for idx, (kind, xy, roll) in enumerate(composition):
-                instances.append(
-                    spawn_gauge(kind, idx, xy, roll, cfg, catalog, asset_root, font_pool, rng)
-                )
-        except Exception:
-            purge_generated()
-            raise
+        instances = [
+            spawn_gauge(kind, idx, xy, roll, cfg, catalog, asset_root, font_pool, rng)
+            for idx, (kind, xy, roll) in enumerate(composition)
+        ]
 
         if rng.random() < float(cfg.get("wall_prob", 0.5)):
             add_wall(rng, asset_root, cfg)

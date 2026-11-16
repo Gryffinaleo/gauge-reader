@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from gauge.synth.config import _validate as validate_generation_config
+from gauge.core.merge import deep_merge
+from gauge.synth.config import validate_config
 from gauge.synth.config import load_config as load_generation_config
 from gauge.synth.config import resolve
-from gauge.synth.gauge_types import ANALOG, DIGITAL, GAUGE_TYPES, MERCURY
 from gauge.synth_assets.composition import (
     ANALOG_LAYOUTS,
+    MODE_TYPES,
     asset_groups,
     expected_types,
     mode_requires_assets,
@@ -26,12 +27,7 @@ BASE_CONFIG = REPO_ROOT / "configs" / "synth.json"
 ASSET_CONFIG = REPO_ROOT / "configs" / "synth_assets.json"
 
 MODES = ("gauge", "digital", "thermometer", "multi")
-MODE_TYPE_COUNTS = {
-    "gauge": {ANALOG: 1},
-    "digital": {DIGITAL: 1},
-    "thermometer": {MERCURY: 1},
-    "multi": {kind: 1 for kind in GAUGE_TYPES},
-}
+MODE_TYPE_COUNTS = {mode: {kind: 1 for kind in MODE_TYPES[mode]} for mode in MODES}
 
 
 def load_config(
@@ -47,50 +43,35 @@ def load_config(
     """Load the asset configuration for one generation mode."""
     base = load_generation_config(BASE_CONFIG, device=device, variant=variant)
     overlay = json.loads(Path(path).read_text(encoding="utf-8"))
-    cfg = _deep_merge(base, overlay)
-    selected_mode = _select_mode(mode, overlay)
+    cfg = deep_merge(base, overlay)
+    selected_mode = _resolve_mode(mode, overlay)
     cfg["mode"] = selected_mode
     cfg["types"] = dict(MODE_TYPE_COUNTS[selected_mode])
     cfg["require_all_types"] = selected_mode == "multi"
     cfg["asset_library"] = str(resolve(cfg["asset_library"]))
     cfg["count"] = int(count) if count is not None else int(cfg["count"])
     cfg["start_seed"] = int(start) if start is not None else int(cfg["start_seed"])
-    cfg["output"] = _select_output(cfg, selected_mode, out)
-    validate_generation_config(cfg)
+    cfg["output"] = _resolve_output(cfg, out)
+    validate_config(cfg)
     _validate_mode_config(cfg)
     return cfg
 
 
-def _select_mode(mode: str | None, overlay: dict) -> str:
+def _resolve_mode(mode: str | None, overlay: dict) -> str:
     selected_mode = mode or overlay.get("mode") or "multi"
     if selected_mode not in MODES:
         raise ValueError(f"unknown generation mode {selected_mode!r}; choose from {', '.join(MODES)}")
     return selected_mode
 
 
-def _select_output(cfg: dict, mode: str, out: str | Path | None) -> str:
-    if out is not None:
-        return str(out)
-    outputs = cfg.get("mode_outputs") or {}
-    return str(outputs.get(mode, cfg["output"]))
-
-
-def _deep_merge(base: dict, override: dict) -> dict:
-    merged = dict(base)
-    for key, value in override.items():
-        if isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _deep_merge(merged[key], value)
-        else:
-            merged[key] = value
-    return merged
+def _resolve_output(cfg: dict, out: str | Path | None) -> str:
+    return str(out) if out is not None else str(cfg["output"])
 
 
 def _validate_mode_config(cfg: dict) -> None:
     mode = cfg["mode"]
     if int(cfg["count"]) <= 0:
         raise ValueError(f"count must be positive, got {cfg['count']}")
-    if not expected_types(mode).issubset({kind for kind in cfg["types"] if int(cfg["types"][kind]) > 0}):
-        raise ValueError(f"types do not match mode {mode!r}")
     if mode == "gauge":
         _validate_gauge_mode(cfg)
     if mode in ("digital", "thermometer"):

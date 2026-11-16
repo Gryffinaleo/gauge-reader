@@ -51,12 +51,6 @@ def bbox_of(points: np.ndarray) -> list[float]:
     ]
 
 
-def polygon_area(poly: np.ndarray) -> float:
-    pts = np.asarray(poly, dtype=float)
-    x, y = pts[:, 0], pts[:, 1]
-    return float(abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) * 0.5)
-
-
 def convex_hull(points: np.ndarray) -> np.ndarray:
     pts = sorted({(float(x), float(y)) for x, y in np.asarray(points, dtype=float)})
     if len(pts) <= 2:

@@ -14,16 +14,7 @@ import cv2
 import numpy as np
 from tqdm import tqdm
 
-
-def _imread(path: Path) -> np.ndarray | None:
-    buf = np.fromfile(str(path), dtype=np.uint8)
-    return None if buf.size == 0 else cv2.imdecode(buf, cv2.IMREAD_COLOR)
-
-
-def _imwrite(path: Path, image: np.ndarray, quality: int = 92) -> None:
-    ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
-    if ok:
-        buf.tofile(str(path))
+from gauge.core.imageio import imread_unicode, imwrite_unicode
 
 
 def _motion_blur(image: np.ndarray, rng) -> np.ndarray:
@@ -129,13 +120,13 @@ def degrade_dataset(dataset_dir: Path, config_path: Path) -> int:
     for annotation_path in tqdm(annotations, desc="degrade", unit="image"):
         record = json.loads(annotation_path.read_text(encoding="utf-8"))
         image_path = dataset_dir / "images" / record["file_name"]
-        image = _imread(image_path)
+        image = imread_unicode(image_path)
         if image is None:
             continue
         boost = ood_boost if record.get("split") == "ood" else 1.0
         rng = random.Random(int(record.get("seed", 0)) * 2654435761 + 17)
         degraded, params = degrade_image(image, rng, degradation, boost)
-        _imwrite(image_path, degraded, quality=params["quality"])
+        imwrite_unicode(image_path, degraded, quality=params["quality"])
         record["degradation"] = params
         annotation_path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
         changed += 1
@@ -144,11 +135,11 @@ def degrade_dataset(dataset_dir: Path, config_path: Path) -> int:
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("degrade-synth", help="Apply photometric degradation to rendered images")
-    parser.add_argument("--dataset", default="dataset/synth", help="Generated dataset root")
-    parser.add_argument("--config", default="configs/synth.json", help="Generation config")
-    parser.set_defaults(func=cmd_degrade_synth)
+    parser.add_argument("--dataset", default="dataset/synth", help="generated dataset root")
+    parser.add_argument("--config", default="configs/synth.json", help="generation config")
+    parser.set_defaults(func=run_degradation)
 
 
-def cmd_degrade_synth(args: argparse.Namespace) -> None:
+def run_degradation(args: argparse.Namespace) -> None:
     changed = degrade_dataset(Path(args.dataset), Path(args.config))
     print(f"[degrade-synth] processed {changed} image(s)")

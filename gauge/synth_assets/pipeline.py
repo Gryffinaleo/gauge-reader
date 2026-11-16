@@ -145,7 +145,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
 
     for _attempt in range(MAX_ATTEMPTS):
         composition = sample_mode_composition(cfg, rng)
-        instances = _create_instances(
+        instances = _create_scene_instances(
             composition, cfg, catalog, asset_root, templates, font_pool, rng
         )
         bpy.context.view_layer.update()
@@ -228,11 +228,11 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
     raise RuntimeError(f"failed to satisfy camera constraints for seed {seed}")
 
 
-def _create_instances(composition, cfg: dict, catalog: list, asset_root: Path,
+def _create_scene_instances(composition, cfg: dict, catalog: list, asset_root: Path,
                       templates: dict, font_pool: list, rng) -> list:
     instances = []
     for idx, (kind, xy, roll) in enumerate(composition):
-        source = _pick_source(cfg, kind, rng)
+        source = _choose_source(cfg, kind, rng)
         if kind == ANALOG or source == "procedural":
             instance = spawn_gauge(
                 kind, idx, xy, roll, cfg, catalog, asset_root, font_pool, rng
@@ -244,7 +244,7 @@ def _create_instances(composition, cfg: dict, catalog: list, asset_root: Path,
                 idx,
                 xy,
                 roll,
-                _digital_spec(rng, cfg),
+                _sample_digital_spec(rng, cfg),
                 rng,
                 cfg["screen_px"],
             )
@@ -266,13 +266,13 @@ def _create_instances(composition, cfg: dict, catalog: list, asset_root: Path,
     return instances
 
 
-def _pick_source(cfg: dict, kind: str, rng) -> str:
+def _choose_source(cfg: dict, kind: str, rng) -> str:
     weights = cfg["source_mix"][kind]
     names = list(weights)
     return rng.choices(names, weights=[float(weights[name]) for name in names], k=1)[0]
 
 
-def _digital_spec(rng, cfg: dict):
+def _sample_digital_spec(rng, cfg: dict):
     spec = sample_digital(rng, cfg.get("digital") or {})
     allowed = tuple(cfg.get("digital", {}).get("allowed_units", ("V", "mV")))
     unit = spec.unit if spec.unit in allowed else allowed[0]
@@ -294,7 +294,3 @@ def _update_stats(stats: dict, row: dict) -> None:
         stats["by_type"][kind] = stats["by_type"].get(kind, 0) + 1
     for source in row["sources"]:
         stats["by_source"][source] = stats["by_source"].get(source, 0) + 1
-
-
-if __name__ == "__main__":
-    raise SystemExit("Run this module through Blender's _blender_entry.py")

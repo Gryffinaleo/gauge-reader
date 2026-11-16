@@ -3,25 +3,25 @@ from __future__ import annotations
 
 import argparse
 
-from tools import check, dataset, degrade, diagnose, evaluate, inference, synth_assets, training
+from tools.data import dataset
+from tools.net import check, diagnose, evaluate, inference, training
+from tools.synth import assets, degrade
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="gauge-reader: export-labels / train / val / export-weight / infer / verify",
+        description="gauge-reader: export-labels / train / val / infer / diagnose / evaluate / verify",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    dataset.add_export_labels_parser(sub)
-    synth_assets.add_parser(sub)
+    dataset.add_parsers(sub)
+    assets.add_parser(sub)
     degrade.add_parser(sub)
-    training.add_train_parser(sub)
-    training.add_val_parser(sub)
-    training.add_export_weight_parser(sub)
-    inference.add_infer_parser(sub)
+    training.add_parsers(sub)
+    inference.add_parsers(sub)
     diagnose.add_parser(sub)
     evaluate.add_parser(sub)
-    check.add_verify_parser(sub)
+    check.add_parsers(sub)
     return parser
 
 

@@ -57,21 +57,27 @@ python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 
 ### 2. 获取数据
 
-采用合成数据集，通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。合成数据集同时生成三类仪表——指针式压力表（`analog_dial`）、数显表（`digital_display`）、水银温度计（`mercury_thermometer`），默认每张图三类各至少一个；标签包含量程、分度、刻度文本、单位、指针角、关键点、七段数码字符框、液柱顶端等解析式标注。表型配比与布局在 `configs/synth.json` 的 `types` / `layouts` 中配置：
+采用合成数据集，通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。生成器支持四种表型组合模式（`--mode`）：
+
+| 模式 | 内容 |
+|---|---|
+| `gauge` | 指针式压力表，1–3 个表盘 |
+| `digital` | 数显表 |
+| `thermometer` | 水银温度计 |
+| `multi` | 三类各至少一个 |
+
+不传 `--mode` 时保留旧的纯合成流程。四种模式的 Blender 资产统一位于 `dataset/blender_project`，默认渲染图与标签都写入 `dataset/synth`；不同模式的文件名带模式前缀，可追加到同一数据集。表型配比与布局在 `configs/synth.json` / `configs/synth_assets.json` 中配置：
 
 ```bash
-# pull blender container from docker
-docker pull linuxserver/blender:latest
-# if using wslc
-wslc pull docker.m.daocloud.io/linuxserver/blender:latest
-
 # 建议在wslc运行前，将wslc的默认容器存储地址进行修改
 # 参考https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings
 
-bash build_dataset.sh --count 2000 --engine blender --device optix # using optix + blender headless
-bash build_dataset.sh --count 200 --out dataset/synth              # using blender container
+bash build_dataset.sh --count 200 --mode multi --engine blender --device optix
+bash build_dataset.sh --count 200 --out dataset/synth --mode gauge
 python gauge/synth/validate.py --dataset dataset/synth
 ```
+
+`--out` 只用于显式分开不同实验；默认值来自配置，始终是 `dataset/synth`。
 
 ### 3. 导出训练标签
 
@@ -98,35 +104,33 @@ python main.py export-labels --out crnn        # 单独导出，如CRNN
 
 ### 4. 训练与验证
 
-训练增强参数集中在 `configs/train.yaml` 的 `tasks.<task>.augment`。
+所有训练超参数只来自 `configs/train.yaml`，命令行只保留任务选择，避免不同参数组合造成不可复现的实验：
 
 ```bash
-# YOLO 任务
-python main.py train --task detect --device cuda --epochs 500 --batch 8 # 表盘检测
-python main.py train --task pose --device cpu --epochs 500 --batch 8    # 关键点检测
-python main.py train --task obb --device cuda                           # OBB检测
-python main.py train --task text --device xpu                           # 刻度文本框检测
+python main.py train --task detect   # 表盘检测
+python main.py train --task obb      # OBB 刻度/中心/指针
+python main.py train --task pose     # 关键点检测
+python main.py train --task text     # 刻度文本框检测
+python main.py train --task crnn     # CRNN 刻度+单位识别
 
-# CRNN 刻度+单位识别
-python main.py train --task crnn --device cuda --epochs 500
+python main.py val --task obb
+python main.py val --task crnn
 
-# 验证
-python main.py val --task pose --device xpu
-python main.py val --task crnn --device xpu
-
-# 分阶段评测
-python -m tools evaluate --split both --report outputs/eval/report.json
+# 分阶段评测（数据路径与输出报告固定，见 tools/net/evaluate.py）
+python main.py evaluate
 ```
+
+需要修改设备、轮数、batch、数据路径或增强时，直接改 `configs/train.yaml`；该文件就是实验记录的一部分。
 
 ### 5. 推理
 
+默认使用 obb 变体；切换算法只改 `configs/infer.yaml` 的 `variant`（`obb` / `pose` / `classical`），或复制一份配置文件用 `--config` 传入。
+
 ```bash
 # 主流程
-python main.py infer --input data/full/clock --output outputs/run --viz --max-images 20
-# 流程切换obb/pose
-python -m tools infer --variant pose --input data/full/clock --output outputs/run_pose
-# cv
-python -m tools infer --variant classical --input data/full/clock --output outputs/run_classical
+python main.py infer --input data/full/clock --output outputs/run
+# 输入已经是裁剪后的表盘图
+python main.py infer --input data/crops --output outputs/run --crop-mode
 ```
 
 ### 6. 图形界面
@@ -150,21 +154,34 @@ python gui/GUI.py
 
 ```bash
 # 分阶段归因：输出 summary.json / dials.csv / failures/
-python main.py diagnose --input dataset/inference --variant obb --limit 200 \
-  --profile real --output outputs/diagnostics/obb_real
+# 默认 obb；需要 pose 时先改 configs/infer.yaml 的 variant
+python main.py diagnose --input dataset/inference --profile real \
+  --output outputs/diagnostics/obb_real
 
 # 有真实表盘框标注时可同时算 S0 recall/precision
-python main.py diagnose --input dataset/inference --variant pose --profile real \
-  --detect-labels references/realcam-data/full/labels --output outputs/diagnostics/pose_real
+python main.py diagnose --input dataset/inference --profile real \
+  --detect-labels references/realcam-data/full/labels --output outputs/diagnostics/obb_real
 
 # 有 100-200 条人工读数标注时可算误接受率（file,dial,bbox,value,unit[,range_min,range_max]）
-python main.py diagnose --input dataset/inference --variant obb --profile real \
+python main.py diagnose --input dataset/inference --profile real \
   --gt-csv references/real_gt.csv --output outputs/diagnostics/obb_gt
 ```
 
 `--profile real` 会启用 `tools/notebook.py::REAL_OVERRIDES`：文本检测多尺度合并、径向标签去旋转、单位中心通道、几何/pose 兜底与标定鲁棒化；默认配置保持合成数据评测行为不变。`--profile real-aggressive` 再叠加 `AGGRESSIVE_DETECT_OVERRIDES`（更低 S0 阈值 + 多尺度/Hough），实测多检出约 29% 表盘但也会带来更多不可读候选。
 
 合成数据侧的可调项（重新生成并重训后生效）：`configs/synth.json` 的 `dial_ratio`、`font_pool`、`clutter_prob/clutter_texts/clutter_font`、`prop_prob`、`degradation`/`jpeg_quality_range`；`fonts` 放在 `dataset/font_files`，中文 clutter 需要 `clutter_font` 指定 CJK 字体文件。`export-labels --negative-dirs` 可把 digital/thermometer/multi 模式生成的无表盘场景并入 detect 负样本；CRNN 训练默认带 ±8° 旋转增强。
+
+## 工具目录
+
+```text
+tools/
+  data/      数据集下载、LabelMe 转换、训练标签导出
+  synth/     合成数据的主机侧处理：表盘贴图清洗、光度退化
+  net/       模型训练/验证/推理/评测/诊断/权重校验
+  notebook.py  notebook 共用的薄封装
+```
+
+除输入、输出、配置文件和任务名外，命令行不再暴露超参数；实验参数统一放在 `configs/`，以保证命令可复现。
 
 ## 关联项目
 

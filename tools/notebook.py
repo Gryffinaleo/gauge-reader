@@ -2,7 +2,7 @@
 
 The notebooks stay thin: they only hold editable configuration cells and calls
 into this module, which delegates to the same implementations used by
-``main.py`` (tools.training / tools.evaluate / tools.dataset / tools.inference).
+``main.py`` (tools.net.training / tools.net.evaluate / tools.data.dataset / tools.net.inference).
 """
 from __future__ import annotations
 
@@ -220,21 +220,21 @@ def metrics_summary(metrics) -> dict[str, Any]:
 
 def export_training_labels(*, repo: Path, synth_dir: str | Path, export_dir: str | Path,
                            negative_dirs: tuple[str, ...] | list[str] | None = None) -> None:
-    from tools.dataset import export_labels
+    from tools.data.dataset import export_labels
 
     export_labels(source=resolve_path(synth_dir, repo), out_root=str(resolve_path(export_dir, repo)),
                   negative_dirs=negative_dirs)
 
 
 def train_stage(*, repo: Path, task: str, **options: Any) -> Path:
-    from tools.training import train_task
+    from tools.net.training import train_task
 
     options.setdefault("config", str(repo / "configs" / "train.yaml"))
     return train_task(task, **options)
 
 
 def validate_stage(*, repo: Path, task: str, **options: Any) -> Any:
-    from tools.training import validate_task
+    from tools.net.training import validate_task
 
     options.setdefault("config", str(repo / "configs" / "train.yaml"))
     return validate_task(task, **options)
@@ -243,7 +243,7 @@ def validate_stage(*, repo: Path, task: str, **options: Any) -> Any:
 def evaluate_synth(*, pipeline: GaugeReadingPipeline, synth_dir: str | Path,
                    split: str = "val", limit: int | None = None,
                    collect_errors: bool = False, collect_records: bool = False) -> dict:
-    from tools.evaluate import evaluate_synth as run_evaluate
+    from tools.net.evaluate import evaluate_synth as run_evaluate
 
     return run_evaluate(pipeline, Path(synth_dir), split, limit,
                         collect_errors=collect_errors, collect_records=collect_records)
@@ -262,17 +262,18 @@ def _residual_pct(reading) -> float:
 
 
 def list_images(folder: str | Path, limit: int | None = None) -> list[Path]:
-    from tools.inference import collect_images
+    from tools.net.inference import collect_images
 
     root = Path(folder)
     if not root.is_dir():
         return []
-    return collect_images(root, limit)
+    images = collect_images(root)
+    return images[:limit] if limit else images
 
 
 def _reading_row(image_path: Path, dial: int, reading, elapsed_ms: float,
                  variant: str | None) -> dict:
-    from tools.inference import reading_row
+    from tools.net.inference import reading_row
 
     row = reading_row(image_path.name, dial, reading)
     row.update({

@@ -1,3 +1,4 @@
+"""Dataset download, LabelMe conversion and synthetic-label export."""
 from __future__ import annotations
 
 import argparse
@@ -44,42 +45,35 @@ NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("download", help="Download dataset from ModelScope")
-    p.add_argument("--repo", default="ShanghaiSnake/gauge_reader_dataset", help="ModelScope dataset id")
-    p.add_argument("--out", default="data", help="Download output directory")
-    p.add_argument("--token", default=None, help="ModelScope token")
-    p.set_defaults(func=cmd_download)
+    download_parser = sub.add_parser("download", help="Download the real dataset from ModelScope")
+    download_parser.set_defaults(func=run_download)
 
-    q = sub.add_parser("prepare", help="LabelMe JSON → YOLO detect/obb 数据集")
-    q.add_argument("--dataset", default="data", help="Dataset root directory")
-    q.add_argument("--out-root", default=None, help="YOLO output root (default: <dataset>/dataset_yolo)")
-    q.add_argument("--val-ratio", type=float, default=0.2)
-    q.add_argument("--seed", type=int, default=42)
-    q.set_defaults(func=cmd_prepare)
+    prepare_parser = sub.add_parser("prepare", help="Convert LabelMe JSON into YOLO detect/obb datasets")
+    prepare_parser.add_argument("--dataset", default="data", help="dataset root directory")
+    prepare_parser.set_defaults(func=run_prepare)
 
     add_export_labels_parser(sub)
 
 
 def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
-    s = sub.add_parser("export-labels", help="Export synthetic dataset as YOLO / CRNN training labels")
-    s.add_argument("--source", default="dataset/synth", help="Generated dataset directory")
-    s.add_argument("--out", default="all",
-                   help="Comma-separated: detect,router,pose,obb,text,crnn or all")
-    s.add_argument("--out-root", default=str(EXPORT_ROOT), help="Export root directory")
-    s.add_argument("--crop-margin", type=float, default=0.02,
-                   help="Margin around the dial bbox for crop-domain tasks")
-    s.add_argument("--full-frame", action="store_true",
-                   help="Export OBB/pose/text on full frames instead of dial crops")
-    s.add_argument("--limit", type=int, default=None, help="Only export first N scenes (for debugging)")
-    s.add_argument("--crnn-height", type=int, default=32)
-    s.add_argument("--crnn-width", type=int, default=128)
-    s.add_argument("--negative-dirs", nargs="*", default=None,
-                   help="Extra dataset roots whose scenes are added as empty-label detect negatives")
-    s.set_defaults(func=cmd_export_labels)
+    export_parser = sub.add_parser(
+        "export-labels", help="Export the synthetic dataset as YOLO / CRNN training labels"
+    )
+    export_parser.add_argument("--source", default="dataset/synth", help="generated dataset directory")
+    export_parser.add_argument(
+        "--out", default="all", help="comma-separated: detect,router,pose,obb,text,crnn or all"
+    )
+    export_parser.add_argument(
+        "--negative-dirs",
+        nargs="*",
+        default=None,
+        help="extra dataset roots added as empty-label detect negatives",
+    )
+    export_parser.set_defaults(func=run_export_labels)
 
 
-def cmd_download(args: argparse.Namespace) -> None:
-    token = args.token or os.environ.get("MODELSCOPE_TOKEN")
+def run_download(args: argparse.Namespace) -> None:
+    token = os.environ.get("MODELSCOPE_TOKEN")
     if not token:
         print("Warning: MODELSCOPE_TOKEN is not set, will attempt anonymous download.")
     from modelscope import snapshot_download
@@ -87,7 +81,7 @@ def cmd_download(args: argparse.Namespace) -> None:
 
     if token:
         HubApi().login(token)
-    path = snapshot_download(args.repo, repo_type="dataset", local_dir=args.out)
+    path = snapshot_download("ShanghaiSnake/gauge_reader_dataset", repo_type="dataset", local_dir="data")
     print(f"Download completed: {Path(path).resolve()}")
 
 
@@ -175,43 +169,43 @@ def _prepare_task(task: str, img_dir: Path, out_root: Path, val_ratio: float, se
     print(f"{task}: {{'train': {len(splits['train'])}, 'val': {len(splits['val'])}}} classes={names} -> {yaml_path}")
 
 
-def cmd_prepare(args: argparse.Namespace) -> None:
-    ds_root = Path(args.dataset)
-    out = Path(args.out_root) if args.out_root else ds_root / "dataset_yolo"
-    _prepare_task("detect", ds_root / "full" / "clock", out, args.val_ratio, args.seed)
-    _prepare_task("obb", ds_root / "crops" / "clock", out, args.val_ratio, args.seed)
+def run_prepare(args: argparse.Namespace) -> None:
+    dataset_root = Path(args.dataset)
+    out_root = dataset_root / "dataset_yolo"
+    _prepare_task("detect", dataset_root / "full" / "clock", out_root, val_ratio=0.2, seed=42)
+    _prepare_task("obb", dataset_root / "crops" / "clock", out_root, val_ratio=0.2, seed=42)
 
 
 def _clamp(value: float) -> float:
     return min(1.0, max(0.0, value))
 
 
-def _yolo_box(x: float, y: float, w: float, h: float, img_w: int, img_h: int, cls: int = 0) -> str | None:
+def _detect_line(x: float, y: float, w: float, h: float, img_w: int, img_h: int, cls: int = 0) -> str | None:
     if w <= 1 or h <= 1:
         return None
     return (f"{cls} {_clamp((x + w / 2) / img_w):.6f} {_clamp((y + h / 2) / img_h):.6f} "
             f"{_clamp(w / img_w):.6f} {_clamp(h / img_h):.6f}")
 
 
-def _yolo_obb(obb8: list[float], img_w: int, img_h: int, cls: int) -> str:
+def _obb_line(obb8: list[float], img_w: int, img_h: int, cls: int) -> str:
     coords = []
     for i in range(0, 8, 2):
         coords += [f"{_clamp(obb8[i] / img_w):.6f}", f"{_clamp(obb8[i + 1] / img_h):.6f}"]
     return f"{cls} " + " ".join(coords)
 
 
-def _detect_lines(annotation: dict) -> list[str]:
+def _detect_labels(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
         x, y, w, h = gauge["bbox_2d"]
-        line = _yolo_box(x, y, w, h, img_w, img_h)
+        line = _detect_line(x, y, w, h, img_w, img_h)
         if line:
             lines.append(line)
     return lines
 
 
-def _router_lines(annotation: dict) -> list[str]:
+def _router_labels(annotation: dict) -> list[str]:
     """Multi-class boxes used to train the gauge-type router."""
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
@@ -220,7 +214,7 @@ def _router_lines(annotation: dict) -> list[str]:
         if cls is None:
             continue
         x, y, w, h = gauge["bbox_2d"]
-        line = _yolo_box(x, y, w, h, img_w, img_h, cls)
+        line = _detect_line(x, y, w, h, img_w, img_h, cls)
         if line:
             lines.append(line)
     return lines
@@ -230,36 +224,20 @@ def _is_analog(gauge: dict) -> bool:
     return gauge.get("gauge_type", "analog_dial") == "analog_dial"
 
 
-class _Progress:
-    """tqdm wrapper that degrades to a no-op when tqdm is unavailable."""
-
-    def __init__(self, items, **kwargs):
-        self.items = items
-        self.desc = kwargs.get("desc", "")
-
-    def __iter__(self):
-        return iter(self.items)
-
-    def set_postfix(self, **_kwargs) -> None:
-        pass
-
-
 def _progress(items, **kwargs):
-    try:
-        from tqdm import tqdm
-    except ImportError:
-        return _Progress(items, **kwargs)
+    from tqdm import tqdm
+
     return tqdm(items, **kwargs)
 
 
-def _pose_lines(annotation: dict) -> list[str]:
+def _pose_labels(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
         if not _is_analog(gauge):
             continue
         x, y, w, h = gauge["bbox_2d"]
-        head = _yolo_box(x, y, w, h, img_w, img_h)
+        head = _detect_line(x, y, w, h, img_w, img_h)
         if head is None:
             continue
         keypoints = gauge["keypoints"]
@@ -272,7 +250,7 @@ def _pose_lines(annotation: dict) -> list[str]:
     return lines
 
 
-def _text_lines(annotation: dict) -> list[str]:
+def _text_labels(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
@@ -281,25 +259,25 @@ def _text_lines(annotation: dict) -> list[str]:
         for arc in gauge["arcs"]:
             for label in arc["labels"]:
                 x1, y1, x2, y2 = label["bbox"]
-                line = _yolo_box(x1, y1, x2 - x1, y2 - y1, img_w, img_h)
+                line = _detect_line(x1, y1, x2 - x1, y2 - y1, img_w, img_h)
                 if line:
                     lines.append(line)
         unit = gauge.get("unit_text")
         if unit and unit.get("bbox"):
             x1, y1, x2, y2 = unit["bbox"]
-            line = _yolo_box(x1, y1, x2 - x1, y2 - y1, img_w, img_h)
+            line = _detect_line(x1, y1, x2 - x1, y2 - y1, img_w, img_h)
             if line:
                 lines.append(line)
     return lines
 
 
-def _obb_lines(annotation: dict) -> list[str]:
+def _obb_labels(annotation: dict) -> list[str]:
     img_w, img_h = annotation["width"], annotation["height"]
     lines = []
     for gauge in annotation["gauges"]:
         if not _is_analog(gauge):
             continue
-        lines.extend(_gauge_obb_lines(gauge, 0.0, 0.0, img_w, img_h))
+        lines.extend(_gauge_obb_labels(gauge, 0.0, 0.0, img_w, img_h))
     return lines
 
 
@@ -320,7 +298,7 @@ def _point_inside(x: float, y: float, width: float, height: float, margin: float
     return -margin <= x <= width + margin and -margin <= y <= height + margin
 
 
-def _gauge_obb_lines(gauge: dict, offset_x: float, offset_y: float,
+def _gauge_obb_labels(gauge: dict, offset_x: float, offset_y: float,
                      width: float, height: float) -> list[str]:
     lines = []
     for arc in gauge["arcs"]:
@@ -329,21 +307,21 @@ def _gauge_obb_lines(gauge: dict, offset_x: float, offset_y: float,
             cx = sum(obb8[0::2]) / 4.0
             cy = sum(obb8[1::2]) / 4.0
             if _point_inside(cx, cy, width, height):
-                lines.append(_yolo_obb(obb8, width, height, 0))
+                lines.append(_obb_line(obb8, width, height, 0))
     for pointer in gauge["pointers"]:
         obb8 = _shift_obb(pointer["obb8"], offset_x, offset_y)
         cx = sum(obb8[0::2]) / 4.0
         cy = sum(obb8[1::2]) / 4.0
         if _point_inside(cx, cy, width, height):
-            lines.append(_yolo_obb(obb8, width, height, 2))
-    lines.append(_yolo_obb(_center_obb(gauge, offset_x, offset_y), width, height, 1))
+            lines.append(_obb_line(obb8, width, height, 2))
+    lines.append(_obb_line(_center_obb(gauge, offset_x, offset_y), width, height, 1))
     return lines
 
 
 def _gauge_pose_line(gauge: dict, offset_x: float, offset_y: float,
                      width: float, height: float) -> str | None:
     x, y, w, h = gauge["bbox_2d"]
-    head = _yolo_box(x - offset_x, y - offset_y, w, h, width, height)
+    head = _detect_line(x - offset_x, y - offset_y, w, h, width, height)
     if head is None:
         return None
     keypoints = gauge["keypoints"]
@@ -356,7 +334,7 @@ def _gauge_pose_line(gauge: dict, offset_x: float, offset_y: float,
     return " ".join(parts)
 
 
-def _gauge_text_lines(gauge: dict, offset_x: float, offset_y: float,
+def _gauge_text_labels(gauge: dict, offset_x: float, offset_y: float,
                       width: float, height: float) -> list[str]:
     boxes = []
     for arc in gauge["arcs"]:
@@ -369,7 +347,7 @@ def _gauge_text_lines(gauge: dict, offset_x: float, offset_y: float,
         cx, cy = (x1 + x2) / 2.0 - offset_x, (y1 + y2) / 2.0 - offset_y
         if not _point_inside(cx, cy, width, height):
             continue
-        line = _yolo_box(x1 - offset_x, y1 - offset_y, x2 - x1, y2 - y1, width, height)
+        line = _detect_line(x1 - offset_x, y1 - offset_y, x2 - x1, y2 - y1, width, height)
         if line:
             lines.append(line)
     return lines
@@ -388,12 +366,12 @@ def _crop_rect(annotation: dict, gauge: dict, margin: float) -> tuple[int, int, 
     return x0, y0, x1 - x0, y1 - y0
 
 
-LINE_BUILDERS = {
-    "detect": _detect_lines,
-    "pose": _pose_lines,
-    "obb": _obb_lines,
-    "text": _text_lines,
-    "router": _router_lines,
+LABEL_BUILDERS = {
+    "detect": _detect_labels,
+    "pose": _pose_labels,
+    "obb": _obb_labels,
+    "text": _text_labels,
+    "router": _router_labels,
 }
 
 
@@ -464,12 +442,12 @@ def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
                 stem = f"{scene['annotation']['scene_id']}_g{gauge['gauge_id']}"
                 imwrite_unicode(task_dir / "images" / split / f"{stem}.jpg", crop)
                 if task == "obb":
-                    lines = _gauge_obb_lines(gauge, x0, y0, width, height)
+                    lines = _gauge_obb_labels(gauge, x0, y0, width, height)
                 elif task == "pose":
                     line = _gauge_pose_line(gauge, x0, y0, width, height)
                     lines = [line] if line else []
                 else:
-                    lines = _gauge_text_lines(gauge, x0, y0, width, height)
+                    lines = _gauge_text_labels(gauge, x0, y0, width, height)
                 (task_dir / "labels" / split / f"{stem}.txt").write_text(
                     ("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
                 counts[split] += 1
@@ -481,7 +459,7 @@ def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
         image = task_dir / "images" / split / scene["image"].name
         if not image.exists():
             os.link(scene["image"], image)
-        lines = LINE_BUILDERS[task](annotation)
+        lines = LABEL_BUILDERS[task](annotation)
         (task_dir / "labels" / split / f"{stem}.txt").write_text(
             ("\n".join(lines) + "\n") if lines else "", encoding="utf-8")
         counts[split] += 1
@@ -617,8 +595,7 @@ def export_labels(source: str | Path = "dataset/synth", out: str = "all",
     print(f"datasets -> {out_root.resolve()}")
 
 
-def cmd_export_labels(args: argparse.Namespace) -> None:
-    export_labels(args.source, out=args.out, out_root=args.out_root,
-                  crop_margin=args.crop_margin, full_frame=args.full_frame,
-                  limit=args.limit, crnn_height=args.crnn_height, crnn_width=args.crnn_width,
-                  negative_dirs=args.negative_dirs)
+def run_export_labels(args: argparse.Namespace) -> None:
+    export_labels(args.source, out=args.out, out_root=EXPORT_ROOT,
+                  crop_margin=0.02, full_frame=False, limit=None,
+                  crnn_height=32, crnn_width=128, negative_dirs=args.negative_dirs)

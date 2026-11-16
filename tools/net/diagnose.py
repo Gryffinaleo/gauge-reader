@@ -15,55 +15,41 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import yaml
 
 from gauge.config import Config
 from gauge.core.imageio import imread_unicode
 from gauge.pipeline import GaugeReadingPipeline
 from gauge.render import render_image_result
-from tools.inference import collect_images, reading_row
+from tools.net.inference import collect_images, reading_row
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_OUTPUT = _REPO_ROOT / "outputs" / "diagnostics"
+_SAVE_FAILURES = 20
 
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("diagnose", help="Attribute pipeline rejections to S0/S1/S2/S3/S4")
-    p.add_argument("--input", required=True, help="Image file or directory")
-    p.add_argument("--config", default=None, help="Inference config (default: configs/infer.yaml)")
-    p.add_argument("--variant", default=None, choices=("obb", "obb_circle", "pose", "classical"))
-    p.add_argument("--device", default=None, help="Override the config device")
-    p.add_argument("--limit", type=int, default=None, help="Maximum number of images")
-    p.add_argument("--output", default=str(_DEFAULT_OUTPUT), help="Report directory")
-    p.add_argument("--profile", choices=("default", "real", "real-aggressive"), default="default",
-                   help="real applies tools.notebook.REAL_OVERRIDES; real-aggressive adds S0 recall overrides")
-    p.add_argument("--override", action="append", default=None,
-                   help="Dotted config override, e.g. stages.detect.conf=0.2 (repeatable)")
-    p.add_argument("--save-failures", type=int, default=20, help="Number of failure images to save")
-    p.add_argument("--detect-labels", default=None,
-                   help="YOLO detect label directory for S0 recall/precision")
-    p.add_argument("--gt-csv", default=None,
-                   help="Ground-truth CSV: file,dial,bbox,value,unit[,range_min,range_max]")
-    p.set_defaults(func=cmd_diagnose)
+    parser = sub.add_parser("diagnose", help="Attribute pipeline rejections to S0/S1/S2/S3/S4")
+    parser.add_argument("--input", required=True, help="image file or directory")
+    parser.add_argument("--output", default=str(_DEFAULT_OUTPUT), help="report directory")
+    parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
+    parser.add_argument("--profile", choices=("default", "real", "real-aggressive"), default="default",
+                        help="real applies the measured real-photo config overrides")
+    parser.add_argument("--detect-labels", default=None,
+                        help="YOLO detect label directory for S0 recall/precision")
+    parser.add_argument("--gt-csv", default=None,
+                        help="ground-truth CSV: file,dial,bbox,value,unit[,range_min,range_max]")
+    parser.set_defaults(func=run_diagnosis)
 
 
-def _apply_overrides(cfg: Config, overrides: list[str] | None) -> Config:
-    for spec in overrides or []:
-        if "=" not in spec:
-            raise SystemExit(f"override must be key=value, got {spec!r}")
-        dotted, raw = spec.split("=", 1)
-        value = yaml.safe_load(raw)
-        node = cfg
-        keys = dotted.split(".")
-        try:
-            for key in keys[:-1]:
-                node = node[key]
-            if keys[-1] not in node:
-                raise KeyError(keys[-1])
-            node[keys[-1]] = value
-        except (KeyError, TypeError) as exc:
-            raise SystemExit(f"unknown config path: {dotted}") from exc
-    return cfg
+def _apply_profile(cfg: Config, profile: str) -> Config:
+    if profile == "default":
+        return cfg
+    from tools.notebook import AGGRESSIVE_DETECT_OVERRIDES, REAL_OVERRIDES, apply_overrides
+
+    overrides = dict(REAL_OVERRIDES)
+    if profile == "real-aggressive":
+        overrides.update(AGGRESSIVE_DETECT_OVERRIDES)
+    return apply_overrides(cfg, overrides)
 
 
 def _stage_bucket(trace: dict) -> str:
@@ -165,23 +151,12 @@ def _annotate(image: np.ndarray, readings: list, highlighted: int | None = None)
     return canvas
 
 
-def cmd_diagnose(args: argparse.Namespace) -> None:
-    cfg = Config.load(args.config, variant=args.variant)
-    if args.device:
-        cfg["device"] = args.device
-    overrides = []
-    profile = getattr(args, "profile", "default")
-    if profile in ("real", "real-aggressive"):
-        from tools.notebook import AGGRESSIVE_DETECT_OVERRIDES, REAL_OVERRIDES
-        merged = dict(REAL_OVERRIDES)
-        if profile == "real-aggressive":
-            merged.update(AGGRESSIVE_DETECT_OVERRIDES)
-        overrides.extend(f"{key}={json.dumps(value)}" for key, value in merged.items())
-    overrides.extend(args.override or [])
-    _apply_overrides(cfg, overrides)
+def run_diagnosis(args: argparse.Namespace) -> None:
+    cfg = Config.load(args.config)
+    cfg = _apply_profile(cfg, args.profile)
     pipeline = GaugeReadingPipeline(cfg)
     input_path = Path(args.input)
-    images = collect_images(input_path, args.limit)
+    images = collect_images(input_path)
     if not images:
         raise SystemExit(f"no images found: {input_path}")
 
@@ -281,7 +256,7 @@ def cmd_diagnose(args: argparse.Namespace) -> None:
             dial_rows.append(row)
             if stage == "accept":
                 ratio_buckets[bucket][0] += 1
-        if worst is not None and len(failures) < int(args.save_failures):
+        if worst is not None and len(failures) < _SAVE_FAILURES:
             failures.append((image_path, worst))
     wall_s = round(time.perf_counter() - started, 2)
     accepted = stage_counts["accept"]

@@ -1,3 +1,4 @@
+"""Training and validation entry points driven by configs/train.yaml."""
 from __future__ import annotations
 
 import argparse
@@ -9,10 +10,9 @@ from pathlib import Path
 import yaml
 
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
-YOLO_TASKS = ("detect", "obb", "pose")
-TASKS = ("auto", *YOLO_TASKS, "text", "crnn")
+TRAIN_TASKS = ("detect", "obb", "pose", "text", "crnn")
 TRAINER_BY_TASK = {"text": "detect"}
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRAIN_CONFIG = REPO_ROOT / "configs" / "train.yaml"
 GLOBAL_OPTION_KEYS = ("device", "project", "val_project", "epochs", "batch", "imgsz",
                       "workers", "seed", "patience")
@@ -71,106 +71,76 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     add_export_weight_parser(sub)
 
 
-def _options_parser() -> argparse.ArgumentParser:
-    """Parser with the CLI defaults only, used to build option namespaces for notebooks."""
-    parser = argparse.ArgumentParser(prog="main.py")
-    sub = parser.add_subparsers(dest="command", required=True)
-    add_train_parser(sub)
-    add_val_parser(sub)
-    return parser
+def _training_options(task: str) -> argparse.Namespace:
+    """Fixed CLI surface: every hyperparameter comes from configs/train.yaml."""
+    return argparse.Namespace(
+        config=str(DEFAULT_TRAIN_CONFIG),
+        task=task,
+        data=None,
+        model=None,
+        name=None,
+        device=None,
+        epochs=None,
+        batch=None,
+        imgsz=None,
+        input_height=None,
+        input_width=None,
+        lr=None,
+        weight_decay=None,
+        weights_out=None,
+        patience=None,
+        workers=None,
+        seed=None,
+        lrf=None,
+        degrees=None,
+        fliplr=None,
+        hsv_v=None,
+        mixup=None,
+        project=None,
+        # validation-only fields
+        weights=None,
+        conf=0.001,
+        iou=0.7,
+        split="val",
+        no_plots=False,
+    )
 
 
-def _options_namespace(command: str, overrides: dict) -> argparse.Namespace:
-    args = _options_parser().parse_args([command])
+def _apply_options(base: argparse.Namespace, overrides: dict) -> argparse.Namespace:
+    unknown = set(overrides) - set(vars(base))
+    if unknown:
+        raise SystemExit(f"unknown training option(s): {sorted(unknown)}")
     for key, value in overrides.items():
-        if key not in vars(args):
-            raise SystemExit(f"unknown {command} option: {key}")
-        setattr(args, key, value)
-    return args
+        setattr(base, key, value)
+    return base
 
 
 def train_task(task: str, **overrides) -> Path:
-    """Run one training job with CLI defaults; returns the best checkpoint path."""
-    return cmd_train(_options_namespace("train", {"task": task, **overrides}))
+    """Run one training job from config defaults; used by the training notebook."""
+    return _train(_apply_options(_training_options(task), overrides))
 
 
 def validate_task(task: str, **overrides):
-    """Run one validation job with CLI defaults; returns Ultralytics metrics or CRNN stats."""
-    return cmd_val(_options_namespace("val", {"task": task, **overrides}))
+    """Run one validation job from config defaults; used by the training notebook."""
+    return _validate(_apply_options(_training_options(task), overrides))
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("train", help="Train YOLO detect/OBB/pose, the text detector or the CRNN reader")
-    p.add_argument("--config", default="configs/train.yaml", help="training config")
-    p.add_argument("--task", choices=TASKS, default="detect",
-                   help="detect/obb/pose/text train YOLO; crnn trains the scale reader")
-    p.add_argument("--data", "--yaml", dest="data", default=None,
-                   help="dataset yaml or CRNN strip directory (default: from config)")
-    p.add_argument("--model", default=None, help="YOLO base weights or CRNN checkpoint to resume from")
-    p.add_argument("--name", default=None, help="Run name under --project (default: from config)")
-    p.add_argument("--device", default=None, help="cpu, cuda, xpu or GPU index (default: from config)")
-    p.add_argument("--epochs", type=int, default=None)
-    p.add_argument("--batch", type=int, default=None, help="YOLO: -1 = auto; CRNN: <=0 = 64")
-    p.add_argument("--imgsz", type=int, default=None, help="YOLO input size")
-    p.add_argument("--input-height", type=int, default=None, help="CRNN strip height")
-    p.add_argument("--input-width", type=int, default=None, help="CRNN strip width")
-    p.add_argument("--lr", type=float, default=None, help="CRNN learning rate")
-    p.add_argument("--weight-decay", type=float, default=None, help="CRNN weight decay")
-    p.add_argument("--weights-out", default=None, help="CRNN best checkpoint (default: from config)")
-    p.add_argument("--patience", type=int, default=None)
-    p.add_argument("--workers", type=int, default=None, help="YOLO dataloader workers")
-    p.add_argument("--seed", type=int, default=None)
-    p.add_argument("--cos_lr", action="store_true")
-    p.add_argument("--lrf", type=float, default=None)
-    p.add_argument("--degrees", type=float, default=None,
-                   help="Rotation augmentation (default: 30 pose, 180 otherwise)")
-    p.add_argument("--fliplr", type=float, default=None,
-                   help="Horizontal flip probability (default: 0 pose, 0.5 otherwise)")
-    p.add_argument("--hsv-v", type=float, default=None)
-    p.add_argument("--mixup", type=float, default=None)
-    p.add_argument("--pose-weight", type=float, default=None,
-                   help="Keypoint loss weight for pose (default: Ultralytics value)")
-    p.add_argument("--project", default=None, help="Run root (default: from config)")
-    p.set_defaults(func=cmd_train)
+    parser = sub.add_parser("train", help="Train a YOLO / text / CRNN task from configs/train.yaml")
+    parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
+    parser.set_defaults(func=lambda args: _train(_training_options(args.task)))
 
 
 def add_val_parser(sub: argparse._SubParsersAction) -> None:
-    p = sub.add_parser("val", help="Validate YOLO detect/OBB/pose, the text detector or the CRNN reader")
-    p.add_argument("--config", default="configs/train.yaml", help="training config")
-    p.add_argument("--task", choices=TASKS, default="auto")
-    p.add_argument("--data", "--yaml", dest="data", default=None,
-                   help="dataset yaml or CRNN strip directory (default: from config)")
-    p.add_argument("--weights", default=None,
-                   help="checkpoint to validate (default: outputs/train/<task>/weights/best.pt)")
-    p.add_argument("--device", default=None)
-    p.add_argument("--imgsz", type=int, default=None)
-    p.add_argument("--input-height", type=int, default=None, help="CRNN strip height")
-    p.add_argument("--input-width", type=int, default=None, help="CRNN strip width")
-    p.add_argument("--batch", type=int, default=None)
-    p.add_argument("--conf", type=float, default=0.001)
-    p.add_argument("--iou", type=float, default=0.7)
-    p.add_argument("--split", default="val", choices=("train", "val", "test"))
-    p.add_argument("--project", default=None, help="Validation run root (default: from config)")
-    p.add_argument("--name", default=None)
-    p.add_argument("--no-plots", action="store_true")
-    p.set_defaults(func=cmd_val)
+    parser = sub.add_parser("val", help="Validate a trained task against configs/train.yaml")
+    parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
+    parser.set_defaults(func=lambda args: _validate(_training_options(args.task)))
 
 
 def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
-    q = sub.add_parser("export-weight", help="Export a trained weight to ONNX or another Ultralytics format")
-    q.add_argument("--weights", required=True)
-    q.add_argument("--format", default="onnx", help="onnx, torchscript, engine, coreml, tflite, rknn, ...")
-    q.add_argument("--imgsz", type=int, default=None,
-                   help="Export size (default: configs/infer.yaml stage size, or 640)")
-    q.add_argument("--device", default="cpu")
-    q.add_argument("--name", default=None)
-    q.add_argument("--conf-threshold", type=float, default=0.25)
-    q.add_argument("--max-det", type=int, default=300)
-    q.add_argument("--classes", default=None)
-    q.add_argument("--half", action="store_true", help="FP16 export")
-    q.add_argument("--int8", action="store_true", help="INT8 export (needs calibration data)")
-    q.add_argument("--dynamic", action="store_true", help="Dynamic input shapes")
-    q.set_defaults(func=cmd_export_weight)
+    parser = sub.add_parser("export-weight", help="Export a trained weight to ONNX")
+    parser.add_argument("--weights", required=True, help="trained checkpoint")
+    parser.set_defaults(func=run_weight_export)
 
 
 def validate_training_dataset(path: Path, task: str) -> None:
@@ -356,7 +326,7 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
 
     from gauge.stages.scale import _crnn_net_class
 
-    root = repo_path(require_option(pick_option(args.data, defaults, "data"), "--data / tasks.crnn.data"))
+    root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
     device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
     epochs = int(require_option(pick_option(args.epochs, defaults, "epochs"), "epochs"))
     input_height = int(pick_option(args.input_height, defaults, "input_height") or 32)
@@ -366,7 +336,7 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     lr = float(pick_option(args.lr, defaults, "lr") or 1e-3)
     weight_decay = float(pick_option(args.weight_decay, defaults, "weight_decay") or 1e-4)
     weights_out = repo_path(require_option(
-        pick_option(args.weights_out, defaults, "weights_out"), "--weights-out / tasks.crnn.weights_out"))
+        pick_option(args.weights_out, defaults, "weights_out"), "tasks.crnn.weights_out"))
 
     charset = _crnn_charset(root)
     char_to_index = {char: index + 1 for index, char in enumerate(charset)}
@@ -396,7 +366,7 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
         if fc_weight is not None and int(fc_weight.shape[0]) != expected:
             raise SystemExit(
                 f"checkpoint charset mismatch: fc rows={fc_weight.shape[0]}, expected {expected}; "
-                "retrain without --model or use a checkpoint trained with the current charset"
+                "retrain without tasks.crnn.model or use a checkpoint trained with the current charset"
             )
         net.load_state_dict(state)
     net.to(device)
@@ -444,9 +414,9 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     from torch.utils.data import DataLoader
     from gauge.stages.scale import _crnn_net_class
 
-    root = repo_path(require_option(pick_option(args.data, defaults, "data"), "--data / tasks.crnn.data"))
+    root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
     weights = repo_path(require_option(
-        pick_option(args.weights, defaults, "weights_out"), "--weights / tasks.crnn.weights_out"))
+        pick_option(args.weights, defaults, "weights_out"), "tasks.crnn.weights_out"))
     device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
     input_height = int(pick_option(args.input_height, defaults, "input_height") or 32)
     input_width = int(pick_option(args.input_width, defaults, "input_width") or 128)
@@ -468,15 +438,15 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
             "decimal_recall": decimal_recall}
 
 
-def cmd_train(args: argparse.Namespace) -> Path:
+def _train(args: argparse.Namespace) -> Path:
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
     if args.task == "crnn":
         return _crnn_train(args, defaults)
     from gauge.stages.detect import YoloTrainer
 
-    data_yaml = repo_path(require_option(pick_option(args.data, defaults, "data"), "--data / tasks.<task>.data"))
-    model_name = model_source(require_option(args.model or defaults.get("model"), "--model"))
+    data_yaml = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
+    model_name = model_source(require_option(args.model or defaults.get("model"), "tasks.<task>.model"))
     device = pick_option(args.device, defaults, "device") or "cpu"
     epochs = int(require_option(pick_option(args.epochs, defaults, "epochs"), "epochs"))
     batch = int(require_option(pick_option(args.batch, defaults, "batch"), "batch"))
@@ -503,6 +473,7 @@ def cmd_train(args: argparse.Namespace) -> Path:
     mixup = float(args.mixup if args.mixup is not None
                   else augment.get("mixup", defaults.get("mixup") or 0.0))
     lrf = float(pick_option(args.lrf, defaults, "lrf") or 0.01)
+    cos_lr = bool(defaults.get("cos_lr", False))
     amp_enabled = device != "xpu"
     plots_enabled = device != "xpu"
     name = args.name or defaults.get("name") or f"{task}_{Path(model_name).stem}"
@@ -511,7 +482,7 @@ def cmd_train(args: argparse.Namespace) -> Path:
     print(f"Hardware: CPU={cpu}, Device={dev}, Memory={mem}")
     print(f"Task={task}, Model={model_name}, Data={data_yaml}, Name={name}")
     print(f"Params: Epochs={epochs}, Batch={batch}, Imgsz={imgsz}, Patience={patience}, "
-          f"CosLR={args.cos_lr}, LRF={lrf}, Degrees={degrees}, Fliplr={fliplr}, "
+          f"CosLR={cos_lr}, LRF={lrf}, Degrees={degrees}, Fliplr={fliplr}, "
           f"HSV-V={hsv_v}, Mixup={mixup}, AMP={amp_enabled}, Plots={plots_enabled}, Seed={seed}")
     if augment:
         print(f"Augment: {augment}")
@@ -522,8 +493,9 @@ def cmd_train(args: argparse.Namespace) -> Path:
                 "erasing", "flipud", "hsv_h", "hsv_s", "copy_paste"):
         if key in augment:
             extra[key] = augment[key]
-    if args.pose_weight is not None:
-        extra["pose"] = args.pose_weight
+    pose_weight = defaults.get("pose_weight", augment.get("pose"))
+    if pose_weight is not None:
+        extra["pose"] = pose_weight
     trainer.train(
         data_yaml=data_yaml,
         epochs=epochs,
@@ -532,7 +504,7 @@ def cmd_train(args: argparse.Namespace) -> Path:
         amp=amp_enabled,
         plots=plots_enabled,
         patience=patience,
-        cos_lr=args.cos_lr,
+        cos_lr=cos_lr,
         lrf=lrf,
         degrees=degrees,
         hsv_v=hsv_v,
@@ -550,7 +522,7 @@ def cmd_train(args: argparse.Namespace) -> Path:
     return best
 
 
-def cmd_val(args: argparse.Namespace):
+def _validate(args: argparse.Namespace):
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
     if args.task == "crnn":
@@ -558,13 +530,13 @@ def cmd_val(args: argparse.Namespace):
     from ultralytics import YOLO
 
     device = pick_option(args.device, defaults, "device") or "cpu"
-    data = repo_path(require_option(pick_option(args.data, defaults, "data"), "--data / tasks.<task>.data"))
+    data = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
     if args.weights is not None:
         weights = repo_path(args.weights)
     else:
         task_name = defaults.get("name")
         if not task_name:
-            raise SystemExit("--weights is required when --task is auto")
+            raise SystemExit("task auto requires tasks.<task>.name in configs/train.yaml")
         weights = repo_path(defaults.get("project") or "outputs/train") / task_name / "weights" / "best.pt"
     if not weights.exists():
         raise FileNotFoundError(f"Weight file not found: {weights}")
@@ -673,7 +645,24 @@ def write_export_manifest(export_path: Path, weights_path: Path, task: str, imgs
     return manifest_path
 
 
-def cmd_export_weight(args: argparse.Namespace) -> None:
+def run_weight_export(args: argparse.Namespace) -> None:
+    options = argparse.Namespace(
+        weights=args.weights,
+        format="onnx",
+        imgsz=None,
+        device="cpu",
+        name=None,
+        conf_threshold=0.25,
+        max_det=300,
+        classes=None,
+        half=False,
+        int8=False,
+        dynamic=False,
+    )
+    _export_weight(options)
+
+
+def _export_weight(args: argparse.Namespace) -> None:
     from tqdm import tqdm
     from ultralytics import YOLO
 

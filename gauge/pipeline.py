@@ -73,10 +73,10 @@ class GaugeReadingPipeline:
         return p if p.is_absolute() else _REPO_ROOT / p
 
     def read_image_path(self, image_path: str | Path, trace: dict | None = None) -> list[DialReading]:
-        img = imread_unicode(image_path)
-        if img is None:
+        image = imread_unicode(image_path)
+        if image is None:
             raise FileNotFoundError(f"无法读取图片：{image_path}")
-        return self.read_image(img, trace=trace)
+        return self.read_image(image, trace=trace)
 
     def read_image(self, image: np.ndarray, trace: dict | None = None) -> list[DialReading]:
         readings = []
@@ -86,17 +86,17 @@ class GaugeReadingPipeline:
         if trace is not None:
             trace["detect_ms"] = detect_ms
             trace["detections"] = [
-                {"bbox": [float(v) for v in det.bbox], "conf": float(det.conf)} for det in detections
+                {"bbox": [float(v) for v in detection.bbox], "conf": float(detection.conf)} for detection in detections
             ]
             trace["dials"] = []
-        for det in detections:
+        for detection in detections:
             dial_trace: dict | None = {} if trace is not None else None
-            reading = self.read_crop(det.crop, trace=dial_trace)
-            reading.detection = det
+            reading = self.read_crop(detection.crop, trace=dial_trace)
+            reading.detection = detection
             readings.append(reading)
             if trace is not None:
-                dial_trace["bbox"] = [float(v) for v in det.bbox]
-                dial_trace["conf"] = float(det.conf)
+                dial_trace["bbox"] = [float(v) for v in detection.bbox]
+                dial_trace["conf"] = float(detection.conf)
                 trace["dials"].append(dial_trace)
         return readings
 
@@ -105,25 +105,25 @@ class GaugeReadingPipeline:
         timings: dict = {}
         if self.pose_estimator is not None:
             started = time.perf_counter()
-            geo, pointer_pose = self.pose_estimator(crop)
+            dial_geometry, pointer_pose = self.pose_estimator(crop)
             timings["pose_ms"] = _elapsed_ms(started)
-            if geo is None and self.cfg.get("stages.pose.geometry_fallback", True):
+            if dial_geometry is None and self.cfg.get("stages.pose.geometry_fallback", True):
                 started = time.perf_counter()
-                geo = geometry.run_geometry(crop, [], self.cfg)
+                dial_geometry = geometry.run_geometry(crop, [], self.cfg)
                 timings["geometry_fallback_ms"] = _elapsed_ms(started)
-            if geo is None:
+            if dial_geometry is None:
                 reading.rejected = True
                 reading.reason = "Failed to compute pose geometry"
                 self._record_trace(trace, reading, None, None, timings)
                 return reading
             if pointer_pose is None:
                 started = time.perf_counter()
-                pointer_pose = pointer.run_pointer(crop, [], geo, self.cfg)
+                pointer_pose = pointer.run_pointer(crop, [], dial_geometry, self.cfg)
                 timings["pointer_fallback_ms"] = _elapsed_ms(started)
             if pointer_pose is None:
                 reading.rejected = True
                 reading.reason = "Failed to locate pointer"
-                self._record_trace(trace, reading, geo, None, timings)
+                self._record_trace(trace, reading, dial_geometry, None, timings)
                 return reading
         else:
             if obb_boxes is None:
@@ -131,14 +131,14 @@ class GaugeReadingPipeline:
                 obb_boxes = self.detector.run_obb(crop)
                 timings["obb_ms"] = _elapsed_ms(started)
             started = time.perf_counter()
-            geo = geometry.run_geometry(crop, obb_boxes, self.cfg)
+            dial_geometry = geometry.run_geometry(crop, obb_boxes, self.cfg)
             timings["geometry_ms"] = _elapsed_ms(started)
             pointer_pose = None
-            if geo is not None:
+            if dial_geometry is not None:
                 started = time.perf_counter()
-                pointer_pose = pointer.run_pointer(crop, obb_boxes, geo, self.cfg)
+                pointer_pose = pointer.run_pointer(crop, obb_boxes, dial_geometry, self.cfg)
                 timings["pointer_ms"] = _elapsed_ms(started)
-            if geo is None:
+            if dial_geometry is None:
                 reading.rejected = True
                 reading.reason = "Failed to compute geometry"
                 self._record_trace(trace, reading, None, None, timings)
@@ -146,32 +146,32 @@ class GaugeReadingPipeline:
             if pointer_pose is None:
                 reading.rejected = True
                 reading.reason = "Failed to locate pointer"
-                self._record_trace(trace, reading, geo, None, timings)
+                self._record_trace(trace, reading, dial_geometry, None, timings)
                 return reading
 
-        reading.geometry = geo
+        reading.geometry = dial_geometry
         reading.pointer = pointer_pose
         scale_trace: dict | None = None
         if trace is not None:
             scale_trace = {}
         started = time.perf_counter()
-        marks, source, unit = scale.run_scale_labels(crop, geo, self.cfg, self.registry, trace=scale_trace)
+        marks, source, unit = scale.run_scale_labels(crop, dial_geometry, self.cfg, self.registry, trace=scale_trace)
         timings["scale_ms"] = _elapsed_ms(started)
         reading.scale_marks = marks
         if not marks:
             reading.rejected = True
             reading.reason = "Failed to recognize scale marks"
-            self._record_trace(trace, reading, geo, pointer_pose, timings, scale_trace)
+            self._record_trace(trace, reading, dial_geometry, pointer_pose, timings, scale_trace)
             return reading
 
         started = time.perf_counter()
-        cal, value, reason = calibration.run_calibration(pointer_pose, marks, self.cfg, geo)
+        cal, value, reason = calibration.run_calibration(pointer_pose, marks, self.cfg, dial_geometry)
         timings["calibration_ms"] = _elapsed_ms(started)
         reading.calibration = cal
         if value is None:
             reading.rejected = True
             reading.reason = reason
-            self._record_trace(trace, reading, geo, pointer_pose, timings, scale_trace)
+            self._record_trace(trace, reading, dial_geometry, pointer_pose, timings, scale_trace)
             return reading
 
         reading.value = value
@@ -180,16 +180,16 @@ class GaugeReadingPipeline:
                 or self.cfg.get("stages.calibration.scale_source") == "registry"):
             fallback_unit = self._unit()
         reading.unit = unit or fallback_unit
-        self._record_trace(trace, reading, geo, pointer_pose, timings, scale_trace)
+        self._record_trace(trace, reading, dial_geometry, pointer_pose, timings, scale_trace)
         return reading
 
-    def _record_trace(self, trace, reading, geo, pointer_pose, timings, scale_trace=None) -> None:
+    def _record_trace(self, trace, reading, dial_geometry, pointer_pose, timings, scale_trace=None) -> None:
         if trace is None:
             return
         trace["timings"] = timings
-        trace["geometry"] = None if geo is None else {
-            "method": geo.method, "radius": round(float(geo.radius), 2),
-            "ticks": len(geo.ticks), "center": [round(float(v), 2) for v in geo.center],
+        trace["geometry"] = None if dial_geometry is None else {
+            "method": dial_geometry.method, "radius": round(float(dial_geometry.radius), 2),
+            "ticks": len(dial_geometry.ticks), "center": [round(float(v), 2) for v in dial_geometry.center],
         }
         trace["pointer"] = None if pointer_pose is None else {
             "method": pointer_pose.method, "angle_deg": round(float(pointer_pose.angle_deg), 2),

@@ -6,15 +6,18 @@ the normal Python environment before rendering.
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_PATH = REPO_ROOT / "configs" / "synth.json"
 CLEAN_SUFFIX = "_clean"
 # The baked unit/brand block lives in the lower-central part of every dial face.
 CLEAN_REGION = (0.26, 0.60, 0.74, 0.87)
-DEFAULT_OUT = Path("outputs") / "synth_assets"
+OUT_ROOT = REPO_ROOT / "outputs" / "synth_assets"
 
 
 def clean_dial_textures(asset_root: Path, out_root: Path | None = None,
@@ -64,13 +67,11 @@ def clean_dial_textures(asset_root: Path, out_root: Path | None = None,
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("synth-assets", help="Prepare derived synthetic-dataset assets")
-    parser.add_argument("--asset-root", default="dataset", help="Synthetic asset root")
-    parser.add_argument("--out-root", default=str(DEFAULT_OUT),
-                        help="Writable output root for derived textures")
-    parser.add_argument("--force", action="store_true", help="Rebuild cleaned textures")
-    parser.set_defaults(func=cmd_synth_assets)
+    parser.set_defaults(func=run_asset_preparation)
 
 
-def cmd_synth_assets(args: argparse.Namespace) -> None:
-    written = clean_dial_textures(Path(args.asset_root), Path(args.out_root), force=args.force)
-    print(f"[synth-assets] prepared {len(written)} texture(s)")
+def run_asset_preparation(_args: argparse.Namespace | None = None) -> None:
+    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    asset_root = REPO_ROOT / str(config.get("asset_root", "dataset"))
+    written = clean_dial_textures(asset_root, OUT_ROOT)
+    print(f"[synth-assets] prepared {len(written)} texture(s) under {OUT_ROOT}")

@@ -1,6 +1,7 @@
 # Inference config: pipeline stages, selectable variants and the gauge-type table.
 # Runtime defaults live in gauge/config.py (single source of truth); this file
-# only overrides them. Pick a variant with `--variant` (CLI) or `variant:` here.
+# only overrides them. Select a variant with `variant:` here (default: obb) or
+# pass a different config file with --config.
 variant: obb            # obb | pose | classical
 device: cpu             # cpu | cuda | xpu | GPU index
 

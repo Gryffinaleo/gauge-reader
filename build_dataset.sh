@@ -26,6 +26,7 @@ START=""
 VARIANT="main"
 MODE=""
 ENTRY="gauge/synth/_blender_entry.py"
+BASE_SCENE="dataset/blender_project/pointer-gauge.blend"
 DEVICE=""
 GIT_COMMIT=""
 DO_VALIDATE=1
@@ -34,14 +35,15 @@ usage() {
   cat <<'EOF'
 Usage: bash build_dataset.sh [options]
 
-  --count N          number of scenes to render (default: from config)
-  --start N          first seed (default: from config)
-  --out DIR          output directory (default: from config, usually dataset/synth)
+  --count N          number of scenes to render (default: config 'count')
+  --start N          first seed (default: config 'start_seed')
+  --out DIR          output directory (default: config 'output' = dataset/synth)
   --variant NAME     main (default) or decimal
   --mode NAME        gauge (pressure only), digital, thermometer or multi (all three);
                      omit to keep the legacy synthetic pipeline
   --device DEVICE    Cycles device: auto (default), cpu, cuda or optix
-  --config FILE      generation config (default: configs/synth.json)
+  --config FILE      generation config (default: configs/synth.json, or
+                     configs/synth_assets.json when --mode is set)
   --engine ENGINE    auto (default), wslc, docker or blender (headless, no container)
   --blender PATH     local Blender executable (implies --engine blender)
   --image IMAGE      Blender image (default: docker.m.daocloud.io/linuxserver/blender:4.1.1)
@@ -54,7 +56,9 @@ Usage: bash build_dataset.sh [options]
 Environment: SYNTH_IMAGE, SYNTH_ENGINE, SYNTH_BLENDER, REPO_WIN, PYTHON.
 
 Only images, annotations, manifest, progress, stats, render.log and the validation
-report are written; images are gitignored.
+report are written under the output directory; images are gitignored. Different
+--mode runs share dataset/synth by default and are distinguished by the scene-id
+prefix (gauge_/digital_/thermometer_/multi_); use --out to keep them apart.
 EOF
 }
 
@@ -96,9 +100,6 @@ if [[ -n "$MODE" ]]; then
   ENTRY="gauge/synth_assets/_blender_entry.py"
   if [[ "$CONFIG" == "configs/synth.json" ]]; then
     CONFIG="configs/synth_assets.json"
-  fi
-  if [[ -z "$OUT" ]]; then
-    OUT="dataset/synth_${MODE}"
   fi
 fi
 
@@ -291,25 +292,16 @@ LOG_FILE="$OUT/render.log"
 : > "$LOG_FILE"
 rm -f "$OUT/progress.json"
 
-[[ -f "$REPO/dataset/blender_project/fakemeter_oil_new.blend" ]] \
-  || die "missing Blender scene: dataset/blender_project/fakemeter_oil_new.blend"
+[[ -f "$REPO/$BASE_SCENE" ]] \
+  || die "missing Blender scene: $BASE_SCENE"
 
 # Host-side asset preparation (cleaned dial textures) is needed only when a
 # pressure dial is rendered; pure digital/thermometer scenes skip it.
 if [[ "$MODE" == "digital" || "$MODE" == "thermometer" ]]; then
   log "asset preparation skipped for mode=$MODE"
 elif [[ -n "$PY" ]]; then
-  ASSET_ROOT="$("$PY" - "$CONFIG" <<'PY'
-import json, sys
-try:
-    print(json.load(open(sys.argv[1], encoding="utf-8")).get("asset_root", "dataset"))
-except Exception:
-    print("dataset")
-PY
-)"
-  log "preparing synthetic assets ($ASSET_ROOT)"
-  "$PY" -m tools synth-assets --asset-root "$ASSET_ROOT" --out-root outputs/synth_assets \
-    || die "failed to prepare synthetic assets"
+  log "preparing synthetic assets"
+  "$PY" main.py synth-assets || die "failed to prepare synthetic assets"
 else
   log "warning: no Python found; cleaned dial textures skipped"
 fi
@@ -333,7 +325,7 @@ if [[ "$CONTAINER_MODE" == 1 ]]; then
   fi
   CMD=( "$ENGINE" run --rm --name "$CONTAINER" "${GPU_ARGS[@]}" -v "${MOUNT}:/work"
         --entrypoint /usr/bin/blender "$IMAGE"
-        -b /work/dataset/blender_project/fakemeter_oil_new.blend
+        -b "/work/$BASE_SCENE"
         -noaudio --python-exit-code 1
         -P "/work/$ENTRY" --
         --config "$CONFIG_WORK" --out "$OUT_WORK" --variant "$VARIANT"
@@ -341,7 +333,7 @@ if [[ "$CONTAINER_MODE" == 1 ]]; then
 else
   log "engine=blender (headless) blender=$BLENDER_BIN"
   CMD=( "$BLENDER_BIN"
-        -b dataset/blender_project/fakemeter_oil_new.blend
+        -b "$BASE_SCENE"
         -noaudio --python-exit-code 1
         -P "$ENTRY" --
         --config "$(to_native "$CONFIG")" --out "$(to_native "$OUT")" --variant "$VARIANT"
@@ -421,7 +413,7 @@ OUT_HOST="$(cd "$OUT" && { pwd -W 2>/dev/null || pwd; })"
 # ------------------------------------------------------------------ degradation
 if [[ -n "$PY" ]]; then
   log "applying photometric degradation"
-  "$PY" -m tools degrade-synth --dataset "$OUT_HOST" --config "$CONFIG" \
+  "$PY" main.py degrade-synth --dataset "$OUT_HOST" --config "$CONFIG" \
     || die "photometric degradation failed"
 else
   log "warning: no Python found; imaging degradation skipped"
