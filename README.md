@@ -57,7 +57,7 @@ python main.py verify weights/yolo26n.pt <sha256 from hugging face>
 
 ### 2. 获取数据
 
-采用合成数据集，通过`build_dataset.sh`构建，默认输出到`dataset/synth`，支持Docker、WSL container及blender headless。生成器支持四种表型组合模式（`--mode`）：
+采用合成数据集，通过`build_dataset.sh`构建，支持Docker、WSL container及blender headless。生成器支持四种表型组合模式（`--mode`）：
 
 | 模式 | 内容 |
 |---|---|
