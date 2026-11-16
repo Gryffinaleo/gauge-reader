@@ -8,12 +8,24 @@ import sys
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gauge.synth_assets",
-        description="Render three-type gauge scenes on purchased PBR bodies",
+        description="Render mode-specific gauge scenes on purchased PBR bodies",
     )
     parser.add_argument("--config", default="configs/synth_assets.json")
     parser.add_argument("--out", default=None)
     parser.add_argument("--count", type=int, default=None)
     parser.add_argument("--start", type=int, default=None)
+    parser.add_argument(
+        "--mode",
+        default=None,
+        choices=("gauge", "digital", "thermometer", "multi"),
+        help="scene composition: pressure gauges, digital meters, thermometers, or all three",
+    )
+    parser.add_argument(
+        "--variant",
+        default=None,
+        choices=("main", "decimal"),
+        help="pressure dial variant for gauge and multi modes",
+    )
     parser.add_argument(
         "--device",
         default=None,
@@ -50,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         count=args.count,
         start=args.start,
         device=args.device,
+        mode=args.mode,
+        variant=args.variant,
     )
     generate(cfg)
     return 0

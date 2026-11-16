@@ -1,8 +1,9 @@
-"""Render three-type scenes with purchased gauge bodies.
+"""Render mode-specific gauge scenes with purchased bodies.
 
-Only appearance is new here: scene setup, camera placement, image composition
-and annotation are the existing implementations from ``gauge.synth``. A scene
-always contains one analog dial, one digital display and one thermometer.
+The mode controls composition only: ``gauge`` uses the procedural pressure
+meter, ``digital`` and ``thermometer`` use the purchased body, and ``multi``
+keeps the original three-type scene. Camera, annotation and degradation are
+shared across modes.
 """
 from __future__ import annotations
 
@@ -18,19 +19,18 @@ import bpy
 from mathutils import Vector
 
 from gauge.synth import annotate as annotate_module
-from gauge.synth.camera import log, sample_view_angle, solve_camera
+from gauge.synth.camera import log, sample_view_angle, scene_extent, solve_camera
 from gauge.synth.config import assign_split, resolve
 from gauge.synth.dial import build_font_pool
 from gauge.synth.gauge_types import (
     ANALOG,
     DIGITAL,
-    GAUGE_TYPES,
     MERCURY,
     sample_digital,
     sample_mercury,
 )
-from gauge.synth.instances import build_pointer_cache
-from gauge.synth.pipeline import report_progress, sample_composition, spawn_gauge
+from gauge.synth.instances import build_pointer_cache, instance_view_angle
+from gauge.synth.pipeline import report_progress, spawn_gauge
 from gauge.synth.scene import (
     add_wall,
     hide_default_objects,
@@ -41,14 +41,19 @@ from gauge.synth.scene import (
 )
 from gauge.synth.spec import parse_catalog
 from gauge.synth_assets.assetlib import load_templates, purge_asset_data
+from gauge.synth_assets.composition import (
+    asset_groups,
+    expected_types,
+    sample_mode_composition,
+)
 from gauge.synth_assets.instances import create_asset_digital, create_asset_mercury
 
 MAX_ATTEMPTS = 4
-SCENE_VARIANT = "asset"
 
 
 def generate(cfg: dict) -> Path:
     """Render ``count`` scenes and return the manifest path."""
+    mode = cfg["mode"]
     out_dir = resolve(cfg["output"])
     (out_dir / "images").mkdir(parents=True, exist_ok=True)
     (out_dir / "annotations").mkdir(parents=True, exist_ok=True)
@@ -57,11 +62,19 @@ def generate(cfg: dict) -> Path:
     scene_setup(cfg)
     build_pointer_cache()
     font_pool = build_font_pool(asset_root, random.Random(0), int(cfg.get("font_pool", 8)))
-    templates = load_templates(cfg)
-    log(f"asset scenes output={out_dir} library={cfg['asset_library']}")
+    templates = load_templates(cfg, groups=asset_groups(mode))
+    log(f"mode={mode} output={out_dir} templates={sorted(templates['digital']) + sorted(templates['mercury'])}")
     start = int(cfg["start_seed"])
     count = int(cfg["count"])
-    stats = {"count": 0, "by_type": {}, "by_source": {}, "by_split": {}, "failures": []}
+    stats = {
+        "count": 0,
+        "mode": mode,
+        "by_type": {},
+        "by_source": {},
+        "by_split": {},
+        "by_n_gauges": {},
+        "failures": [],
+    }
     manifest_path = out_dir / "manifest.jsonl"
     started = time.time()
     report_progress(out_dir, 0, count, started, start, status="starting")
@@ -85,6 +98,7 @@ def generate(cfg: dict) -> Path:
                         "file": f"images/{row['scene_id']}.jpg",
                         "annotation": f"annotations/{row['scene_id']}.json",
                         "split": row["split"],
+                        "mode": mode,
                         "seed": row["seed"],
                         "n_gauges": row["n_gauges"],
                         "gauge_types": row["gauge_types"],
@@ -103,7 +117,7 @@ def generate(cfg: dict) -> Path:
     (out_dir / "stats.json").write_text(
         json.dumps(stats, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    log(f"done generated={stats['count']} failures={len(stats['failures'])}")
+    log(f"done mode={mode} generated={stats['count']} failures={len(stats['failures'])}")
     return manifest_path
 
 
@@ -111,6 +125,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
               font_pool: list, seed: int, out_dir: Path) -> dict:
     rng = random.Random(seed)
     split = assign_split(seed, cfg)
+    ood = split == "ood"
     purge_generated()
     hide_sources(True)
     hide_default_objects()
@@ -120,20 +135,40 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
     camera.data.angle = math.radians(rng.uniform(float(fov_low), float(fov_high)))
 
     bucket, view_angle = sample_view_angle(cfg, rng)
+    if ood:
+        bucket = "large"
+        view_angle = min(
+            rng.uniform(*cfg["view_angle"]["large_range"])
+            + float((cfg.get("ood") or {}).get("view_angle_boost", 0.0)),
+            float(cfg["view_angle"].get("large_range", [20.0, 45.0])[1]),
+        )
+
     for _attempt in range(MAX_ATTEMPTS):
-        composition = sample_composition(cfg, rng)
+        composition = sample_mode_composition(cfg, rng)
         instances = _create_instances(
             composition, cfg, catalog, asset_root, templates, font_pool, rng
         )
+        bpy.context.view_layer.update()
         if rng.random() < float(cfg.get("wall_prob", 0.5)):
             add_wall(rng, asset_root, cfg)
         info = solve_camera(
-            cfg, instances, camera, rng, view_angle=view_angle, bucket=bucket
+            cfg,
+            instances,
+            camera,
+            rng,
+            view_angle=view_angle,
+            bucket=bucket,
+            extent=scene_extent(instances),
         )
         if info is None:
             _discard_scene()
             continue
         bpy.context.view_layer.update()
+        if max(instance_view_angle(instance) for instance in instances) > float(
+            cfg.get("max_instance_view_angle", 50.0)
+        ):
+            _discard_scene()
+            continue
         camera_info = {
             "view_angle": info["view_angle"],
             "bucket": info["bucket"],
@@ -146,11 +181,10 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
             for instance, metric in zip(instances, info["metrics"])
         ]
         present = sorted({gauge["gauge_type"] for gauge in gauges})
-        missing = set(GAUGE_TYPES) - set(present)
-        if missing:
+        if set(present) != set(expected_types(cfg["mode"])):
             _discard_scene()
             continue
-        name = f"{SCENE_VARIANT}_{cfg.get('variant', 'main')}_{seed:06d}"
+        name = f"{cfg['mode']}_{seed:06d}"
         image_path = out_dir / "images" / f"{name}.jpg"
         bpy.context.scene.render.filepath = str(image_path)
         bpy.ops.render.render(write_still=True)
@@ -160,8 +194,8 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
             "width": int(cfg["width"]),
             "height": int(cfg["height"]),
             "split": split,
-            "source": "synth-asset",
-            "variant": SCENE_VARIANT,
+            "source": "synth" if cfg["mode"] == "gauge" else "synth-asset",
+            "variant": cfg["mode"],
             "seed": seed,
             "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
             "gauge_types": present,
@@ -253,6 +287,9 @@ def _discard_scene() -> None:
 def _update_stats(stats: dict, row: dict) -> None:
     stats["count"] += 1
     stats["by_split"][row["split"]] = stats["by_split"].get(row["split"], 0) + 1
+    stats["by_n_gauges"][str(row["n_gauges"])] = (
+        stats["by_n_gauges"].get(str(row["n_gauges"]), 0) + 1
+    )
     for kind in row["gauge_types"]:
         stats["by_type"][kind] = stats["by_type"].get(kind, 0) + 1
     for source in row["sources"]:

@@ -31,12 +31,12 @@ class AssetTemplate:
     meta: dict
 
 
-def load_templates(cfg: dict) -> dict[str, dict[str, AssetTemplate]]:
-    """Append and normalize every configured asset."""
+def load_templates(cfg: dict, groups=("digital", "mercury")) -> dict[str, dict[str, AssetTemplate]]:
+    """Append and normalize only the asset groups required by the mode."""
     library = Path(cfg["asset_library"])
     collection = _template_collection()
     templates: dict[str, dict[str, AssetTemplate]] = {"digital": {}, "mercury": {}}
-    for kind in ("digital", "mercury"):
+    for kind in groups:
         for asset_id, entry in cfg["assets"][kind].items():
             templates[kind][asset_id] = _load_template(
                 library, collection, kind, asset_id, entry

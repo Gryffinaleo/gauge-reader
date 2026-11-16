@@ -154,7 +154,26 @@ def _size_ok(cfg: dict, metric: dict) -> bool:
     return lo <= metric["size_ratio"] <= hi and metric["size_px"] >= min_px
 
 
-def solve_camera(cfg: dict, instances: list, cam, rng, view_angle=None, bucket=None) -> dict | None:
+def scene_extent(instances: list) -> tuple[float, float]:
+    """Return the half extents of the whole gauge group around the origin.
+
+    ``solve_camera`` historically sized the camera from each instance's own
+    half width, which is sufficient for a centred single gauge but not for a
+    row of two or three pressure gauges. The asset generator uses this helper
+    so layouts at +/-2.4 m still fit the frame.
+    """
+    if not instances:
+        return 1.0, 1.0
+    bounds = [instance_world_bounds(inst) for inst in instances]
+    min_x = min(bound[0] for bound in bounds)
+    max_x = max(bound[1] for bound in bounds)
+    min_y = min(bound[2] for bound in bounds)
+    max_y = max(bound[3] for bound in bounds)
+    return max(abs(min_x), abs(max_x)), max(abs(min_y), abs(max_y))
+
+
+def solve_camera(cfg: dict, instances: list, cam, rng, view_angle=None, bucket=None,
+                 extent: tuple[float, float] | None = None) -> dict | None:
     width, height = float(cfg["width"]), float(cfg["height"])
     if view_angle is None:
         bucket, view_angle = sample_view_angle(cfg, rng)
@@ -164,8 +183,11 @@ def solve_camera(cfg: dict, instances: list, cam, rng, view_angle=None, bucket=N
     min_gap = float(cfg.get("min_gauge_gap_px", 12.0))
 
     bounds = [instance_world_bounds(inst) for inst in instances]
-    half_w = max(max(abs(b[0]), abs(b[1])) for b in bounds) if bounds else 1.0
-    half_h = max(max(abs(b[2]), abs(b[3])) for b in bounds) if bounds else 1.0
+    if extent is None:
+        half_w = max(max(abs(b[0]), abs(b[1])) for b in bounds) if bounds else 1.0
+        half_h = max(max(abs(b[2]), abs(b[3])) for b in bounds) if bounds else 1.0
+    else:
+        half_w, half_h = float(extent[0]), float(extent[1])
     f_px = (width / 2.0) / math.tan(float(cam.data.angle) / 2.0)
     margin = 14.0
     fit_scale = min((width / 2.0 - margin) / half_w, (height / 2.0 - margin) / half_h)

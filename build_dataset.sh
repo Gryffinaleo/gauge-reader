@@ -24,6 +24,8 @@ OUT=""
 COUNT=""
 START=""
 VARIANT="main"
+MODE=""
+ENTRY="gauge/synth/_blender_entry.py"
 DEVICE=""
 GIT_COMMIT=""
 DO_VALIDATE=1
@@ -36,6 +38,8 @@ Usage: bash build_dataset.sh [options]
   --start N          first seed (default: from config)
   --out DIR          output directory (default: from config, usually dataset/synth)
   --variant NAME     main (default) or decimal
+  --mode NAME        gauge (pressure only), digital, thermometer or multi (all three);
+                     omit to keep the legacy synthetic pipeline
   --device DEVICE    Cycles device: auto (default), cpu, cuda or optix
   --config FILE      generation config (default: configs/synth.json)
   --engine ENGINE    auto (default), wslc, docker or blender (headless, no container)
@@ -60,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --start) START="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --variant) VARIANT="$2"; shift 2 ;;
+    --mode) MODE="$2"; shift 2 ;;
     --device) DEVICE="$2"; shift 2 ;;
     --config) CONFIG="$2"; shift 2 ;;
     --engine) ENGINE="$2"; shift 2 ;;
@@ -80,6 +85,22 @@ case "$DEVICE" in
   ""|auto|cpu|cuda|optix) ;;
   *) die "unknown device: $DEVICE (auto, cpu, cuda, optix)" ;;
 esac
+
+case "$MODE" in
+  "") ;;
+  gauge|digital|thermometer|multi) ;;
+  *) die "unknown mode: $MODE (gauge, digital, thermometer, multi)" ;;
+esac
+
+if [[ -n "$MODE" ]]; then
+  ENTRY="gauge/synth_assets/_blender_entry.py"
+  if [[ "$CONFIG" == "configs/synth.json" ]]; then
+    CONFIG="configs/synth_assets.json"
+  fi
+  if [[ -z "$OUT" ]]; then
+    OUT="dataset/synth_${MODE}"
+  fi
+fi
 
 # ---------------------------------------------------------------- prerequisites
 # The host Python runs the asset-preparation and photo-degradation stages, so it
@@ -273,8 +294,11 @@ rm -f "$OUT/progress.json"
 [[ -f "$REPO/dataset/blender_project/fakemeter_oil_new.blend" ]] \
   || die "missing Blender scene: dataset/blender_project/fakemeter_oil_new.blend"
 
-# Host-side asset preparation (cleaned dial textures) must precede rendering.
-if [[ -n "$PY" ]]; then
+# Host-side asset preparation (cleaned dial textures) is needed only when a
+# pressure dial is rendered; pure digital/thermometer scenes skip it.
+if [[ "$MODE" == "digital" || "$MODE" == "thermometer" ]]; then
+  log "asset preparation skipped for mode=$MODE"
+elif [[ -n "$PY" ]]; then
   ASSET_ROOT="$("$PY" - "$CONFIG" <<'PY'
 import json, sys
 try:
@@ -311,7 +335,7 @@ if [[ "$CONTAINER_MODE" == 1 ]]; then
         --entrypoint /usr/bin/blender "$IMAGE"
         -b /work/dataset/blender_project/fakemeter_oil_new.blend
         -noaudio --python-exit-code 1
-        -P /work/gauge/synth/_blender_entry.py --
+        -P "/work/$ENTRY" --
         --config "$CONFIG_WORK" --out "$OUT_WORK" --variant "$VARIANT"
         --git-commit "$COMMIT" )
 else
@@ -319,15 +343,16 @@ else
   CMD=( "$BLENDER_BIN"
         -b dataset/blender_project/fakemeter_oil_new.blend
         -noaudio --python-exit-code 1
-        -P gauge/synth/_blender_entry.py --
+        -P "$ENTRY" --
         --config "$(to_native "$CONFIG")" --out "$(to_native "$OUT")" --variant "$VARIANT"
         --git-commit "$COMMIT" )
 fi
-log "config=$CONFIG out=$OUT variant=$VARIANT device=${DEVICE:-auto} commit=$COMMIT"
+log "config=$CONFIG entry=$ENTRY out=$OUT mode=${MODE:-legacy} variant=$VARIANT device=${DEVICE:-auto} commit=$COMMIT"
 [[ -n "$COUNT" ]] && log "count=$COUNT start=${START:-auto}"
 if [[ -n "$DEVICE" ]]; then CMD+=( --device "$DEVICE" ); fi
 if [[ -n "$COUNT" ]]; then CMD+=( --count "$COUNT" ); fi
 if [[ -n "$START" ]]; then CMD+=( --start "$START" ); fi
+if [[ -n "$MODE" ]]; then CMD+=( --mode "$MODE" ); fi
 
 LAST_LINE=""
 draw_progress() {

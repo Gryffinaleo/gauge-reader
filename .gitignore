@@ -30,6 +30,7 @@ dist/
 /dataset/synth/validation_report.json
 /dataset/inference/
 /dataset/synth-demo/*
+/dataset/synth_*/
 
 # outputs and weights
 /outputs/
