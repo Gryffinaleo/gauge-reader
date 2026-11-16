@@ -38,7 +38,54 @@ def build_font_pool(asset_root: Path, rng, limit: int = 8) -> list:
     return pool or ([fallback] if fallback is not None else [])
 
 
-def build_dial(inst, font_pool: list, rng, cfg: dict | None = None) -> None:
+_CLUTTER_FONTS: dict = {}
+
+
+def _clutter_font(asset_root, cfg: dict):
+    name = str(cfg.get("clutter_font", "") or "").strip()
+    if not name or asset_root is None:
+        return None
+    path = Path(asset_root) / "font_files" / name
+    key = str(path)
+    if key in _CLUTTER_FONTS:
+        return _CLUTTER_FONTS[key]
+    if not path.is_file():
+        return None
+    try:
+        font = bpy.data.fonts.load(str(path))
+    except RuntimeError:
+        return None
+    _CLUTTER_FONTS[key] = font
+    return font
+
+
+def _add_clutter_text(inst, asset_root, rng, cfg: dict, mat_black) -> None:
+    """Print unannotated brand/Chinese text on the dial for detector robustness."""
+    probability = float(cfg.get("clutter_prob", 0.0))
+    if probability <= 0.0 or rng.random() >= probability:
+        return
+    texts = cfg.get("clutter_texts") or []
+    font = _clutter_font(asset_root, cfg)
+    if not texts or font is None:
+        return
+    for _ in range(rng.randint(1, 2)):
+        curve = bpy.data.curves.new(f"{GEN_PREFIX}{inst.name}_clutter", type="FONT")
+        curve.body = str(rng.choice(texts))
+        curve.font = font
+        curve.size = rng.uniform(0.035, 0.065)
+        curve.align_x = "CENTER"
+        curve.align_y = "CENTER"
+        curve.materials.append(mat_black)
+        obj = bpy.data.objects.new(f"{GEN_PREFIX}{inst.name}_clutter", curve)
+        link(obj)
+        radius = rng.uniform(0.25, 0.42)
+        phi = rng.uniform(0.0, 2.0 * math.pi)
+        obj.location = Vector((radius * math.cos(phi), radius * math.sin(phi), 0.0065))
+        obj.rotation_euler = (0.0, 0.0, rng.uniform(-0.08, 0.08))
+        obj.parent = inst.empty
+
+
+def build_dial(inst, font_pool: list, rng, cfg: dict | None = None, asset_root=None) -> None:
     cfg = cfg or {}
     spec = inst.spec
     mat_black = bpy.data.materials.get("black_color") or bpy.data.materials.new("black")
@@ -98,6 +145,7 @@ def build_dial(inst, font_pool: list, rng, cfg: dict | None = None) -> None:
         inst.texts.append((index, obj))
     inst.tick_objects = tick_positions
     build_unit_text(inst, font, mat_black, rng, cfg)
+    _add_clutter_text(inst, asset_root, rng, cfg, mat_black)
 
 
 def build_unit_text(inst, font, mat_black, rng, cfg: dict) -> None:

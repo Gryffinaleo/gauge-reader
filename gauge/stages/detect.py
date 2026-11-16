@@ -42,6 +42,9 @@ class DialDetector:
         device: str = "xpu",
         conf: float = 0.25,
         imgsz: int = 640,
+        imgsz_multi: list[int] | None = None,
+        merge_iou: float = 0.6,
+        hough_fallback: bool = False,
         obb_conf: float | None = None,
         obb_imgsz: int | None = None,
         iou: float = 0.5,
@@ -54,6 +57,9 @@ class DialDetector:
         self.device = device
         self.det_conf = float(conf)
         self.det_imgsz = int(imgsz)
+        self.imgsz_multi = [int(value) for value in imgsz_multi] if imgsz_multi else None
+        self.merge_iou = float(merge_iou)
+        self.hough_fallback = bool(hough_fallback)
         self.iou = float(iou)
         self.max_det = int(max_det)
         self.min_ratio = float(min_ratio)
@@ -63,19 +69,42 @@ class DialDetector:
         self.det = YOLO(str(det_weights), task="detect")
         self.obb = YOLO(str(obb_weights), task="obb") if obb_weights is not None else None
 
+    def _iou(self, a, b) -> float:
+        x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+        x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+        inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+        area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+        return inter / max(1e-9, area_a + area_b - inter)
+
+    def _predict_boxes(self, image: np.ndarray) -> list[list[float]]:
+        sizes = self.imgsz_multi or [self.det_imgsz]
+        boxes: list[list[float]] = []
+        for size in sizes:
+            results = self.det.predict(
+                image, device=self.device, conf=self.det_conf, imgsz=int(size),
+                iou=self.iou, max_det=self.max_det, verbose=False,
+            )
+            r = results[0]
+            if r.boxes is None:
+                continue
+            for xyxy, conf in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+                boxes.append([float(v) for v in xyxy] + [float(conf)])
+        return boxes
+
+    def _merge_boxes(self, boxes: list[list[float]]) -> list[list[float]]:
+        kept: list[list[float]] = []
+        for box in sorted(boxes, key=lambda item: item[4], reverse=True):
+            if all(self._iou(box, other) <= self.merge_iou for other in kept):
+                kept.append(box)
+        return kept
+
     def detect(self, image: np.ndarray) -> list[DialDetection]:
-        results = self.det.predict(
-            image, device=self.device, conf=self.det_conf, imgsz=self.det_imgsz,
-            iou=self.iou, max_det=self.max_det, verbose=False,
-        )
-        dets: list[DialDetection] = []
-        r = results[0]
-        if r.boxes is None:
-            return dets
+        raw = self._merge_boxes(self._predict_boxes(image))
         h, w = image.shape[:2]
         longest = float(max(h, w))
-        for xyxy, conf in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy()):
-            x1, y1, x2, y2 = xyxy
+        dets: list[DialDetection] = []
+        for x1, y1, x2, y2, conf in raw:
             ratio = max(float(x2 - x1), float(y2 - y1)) / longest
             if not (self.min_ratio <= ratio <= self.max_ratio):
                 continue
@@ -89,6 +118,10 @@ class DialDetector:
                 continue
             crop = image[y1:y2, x1:x2].copy()
             dets.append(DialDetection(bbox=np.array([x1, y1, x2, y2]), conf=float(conf), crop=crop))
+            if len(dets) >= self.max_det:
+                break
+        if not dets and self.hough_fallback:
+            dets = HoughDetector().detect(image)
         return dets
 
     def run_obb(self, crop: np.ndarray) -> list[ObbBox]:

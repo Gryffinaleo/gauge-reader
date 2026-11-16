@@ -31,6 +31,9 @@ stages:
     weights: outputs/train/detect/weights/best.pt
     conf: 0.35           # raised: background circles are rejected by confidence + size filter
     imgsz: 1280          # must match the training imgsz
+    imgsz_multi: null    # real-photo profile: [1280, 1536] merges boxes from several sizes
+    merge_iou: 0.6
+    hough_fallback: false  # real-photo profile: true runs the classical detector when yolo finds nothing
     iou: 0.5
     max_det: 30
     min_ratio: 0.02      # dial side / image long side (real gauges are 0.10-0.45)
@@ -45,6 +48,7 @@ stages:
     weights: outputs/train/pose/weights/best.pt
     conf: 0.25
     imgsz: 1280         # must match the crop-domain training size
+    geometry_fallback: true  # fall back to prior-circle/Hough geometry when keypoints fail
 
   geometry:             # S1: ellipse_fit | circle_fit (OBB) | pose (keypoint ellipse) | hough
     method: circle_fit   # base default keeps the standalone GUI compatible; variant "obb" uses ellipse_fit
@@ -54,6 +58,7 @@ stages:
     ellipse_min_ticks: 5
     min_ticks: 3
     iters: 500
+    prior_fallback: true  # crop-centre/radius prior circle, after ellipse/circle/Hough
 
   pointer:              # S2: obb_axis | polar_projection | pose (keypoint tip/tail)
     method: obb_axis
@@ -67,11 +72,21 @@ stages:
     text_conf: 0.25
     text_imgsz: 1280        # must match the crop-domain training size
     text_multi_scale: [0.75, 1.0, 1.25]
+    text_merge_iou: 0.5     # boxes from all scales are merged (no early break)
+    text_merge_all: false   # real-photo profile: true; default keeps first non-empty scale
+    text_rotate: "off"      # real-photo profile: "auto" retries radially rotated CRNN patches
     text_ring_in: 0.35
     text_ring_out: 1.05
+    text_max_size_ratio: 0.40
+    text_min_height_ratio: 0.0  # real-photo profile: 0.16 drops small spec/brand text
+    unit_ring_in: 0.35     # real-photo profile: 0.10 adds the centre unit band
+    repair_decimal_shift: false  # real-photo profile: re-read 1.2-as-12 on decimal gauges
+    prune_outliers: false  # real-photo profile: drop gross OCR value outliers (12 vs 1.2)
+    adaptive_pairing_tol: false  # real-photo profile: derive dedupe tolerance from candidates
     input_height: 32
     input_width: 128
     min_conf: 0.6
+    min_conf_loose: 0.30    # retry grade only when fewer than min_pairs marks were read
     ring_in: 0.60            # polar detector only
     ring_out: 0.82           # polar detector only
 
@@ -80,6 +95,9 @@ stages:
     min_pairs: 3
     max_residual_fs: 0.02    # residual limit as a fraction of full scale
     min_span_ratio: 0.5
+    coverage_mode: "marks"   # real-photo profile: "ticks" measures coverage against tick span
+    enforce_uniform: true    # real-photo profile can relax this after label snapping
+    snap_values: false       # snap OCR labels onto their best arithmetic progression
     ransac_iter: 200
     pointer_margin_span: 0.15
 

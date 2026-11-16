@@ -34,6 +34,33 @@ VARIANT_STAGES = {
 }
 READING_COLUMNS = ("file", "dial", "value", "unit", "rejected", "reason",
                    "conf", "scale_source", "n_scale_marks", "score")
+# Real-photo inference profile: looser S0 recall, merged text scales, radial CRNN
+# retries and geometry fallbacks. Synthetic evaluation keeps the config defaults.
+REAL_OVERRIDES = {
+    "stages.scale.text_conf": 0.12,
+    "stages.scale.text_merge_iou": 0.5,
+    "stages.scale.text_merge_all": True,
+    "stages.scale.text_rotate": "auto",
+    "stages.scale.text_max_size_ratio": 0.55,
+    "stages.scale.text_min_height_ratio": 0.16,
+    "stages.scale.unit_ring_in": 0.10,
+    "stages.scale.repair_decimal_shift": True,
+    "stages.scale.prune_outliers": True,
+    "stages.scale.adaptive_pairing_tol": True,
+    "stages.scale.min_conf": 0.40,
+    "stages.scale.min_conf_loose": 0.30,
+    "stages.calibration.coverage_mode": "ticks",
+    "stages.geometry.prior_fallback": True,
+    "stages.pose.geometry_fallback": True,
+}
+# S0 recall profile for small/distant dials. Measured on 100 real images: it finds
+# ~29% more dials but also more unreadable candidates, so it is opt-in.
+AGGRESSIVE_DETECT_OVERRIDES = {
+    "stages.detect.conf": 0.20,
+    "stages.detect.min_ratio": 0.01,
+    "stages.detect.imgsz_multi": [1280, 1536],
+    "stages.detect.hough_fallback": True,
+}
 
 
 def find_repo(start: Path | None = None) -> Path:
@@ -191,10 +218,12 @@ def metrics_summary(metrics) -> dict[str, Any]:
     return summary
 
 
-def export_training_labels(*, repo: Path, synth_dir: str | Path, export_dir: str | Path) -> None:
+def export_training_labels(*, repo: Path, synth_dir: str | Path, export_dir: str | Path,
+                           negative_dirs: tuple[str, ...] | list[str] | None = None) -> None:
     from tools.dataset import export_labels
 
-    export_labels(source=resolve_path(synth_dir, repo), out_root=str(resolve_path(export_dir, repo)))
+    export_labels(source=resolve_path(synth_dir, repo), out_root=str(resolve_path(export_dir, repo)),
+                  negative_dirs=negative_dirs)
 
 
 def train_stage(*, repo: Path, task: str, **options: Any) -> Path:
@@ -289,12 +318,22 @@ def save_readings(rows: list[dict], output_dir: str | Path) -> tuple[Path, Path]
         writer = csv.DictWriter(handle, fieldnames=READING_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-    elapsed_s = sum(float(row.get("elapsed_ms") or 0.0) for row in rows) / 1000.0
+    elapsed_s = sum(_unique_elapsed(rows).values()) / 1000.0
     json_path = target / "results.json"
     json_path.write_text(json.dumps({"rows": [_json_row(row) for row in rows],
                                      "elapsed_s": round(elapsed_s, 2)},
                                     ensure_ascii=False, indent=1), encoding="utf-8")
     return csv_path, json_path
+
+
+def _unique_elapsed(rows: list[dict]) -> dict[str, float]:
+    """Per-image elapsed time; the same image time is repeated on every dial row."""
+    elapsed: dict[str, float] = {}
+    for row in rows:
+        name = str(row.get("file"))
+        if name not in elapsed:
+            elapsed[name] = float(row.get("elapsed_ms") or 0.0)
+    return elapsed
 
 
 def _json_row(row: dict) -> dict:

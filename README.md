@@ -144,6 +144,28 @@ python gui/GUI.py
 
 在仓库根目录启动 `jupyter lab` / `jupyter notebook`，打开后先改第 1 节的 `VARIANT`、数据集路径与权重路径，再逐格手动运行。notebook 不保存执行输出，训练/验证/推理均由用户自行执行。
 
+### 8. 真实数据诊断与域适配
+
+合成数据训练出的模型换到真实照片时，拒识往往集中在 S3 文本/CRNN 与 S1 几何，可以在同一个工具里归因：
+
+```bash
+# 分阶段归因：输出 summary.json / dials.csv / failures/
+python main.py diagnose --input dataset/inference --variant obb --limit 200 \
+  --profile real --output outputs/diagnostics/obb_real
+
+# 有真实表盘框标注时可同时算 S0 recall/precision
+python main.py diagnose --input dataset/inference --variant pose --profile real \
+  --detect-labels references/realcam-data/full/labels --output outputs/diagnostics/pose_real
+
+# 有 100-200 条人工读数标注时可算误接受率（file,dial,bbox,value,unit[,range_min,range_max]）
+python main.py diagnose --input dataset/inference --variant obb --profile real \
+  --gt-csv references/real_gt.csv --output outputs/diagnostics/obb_gt
+```
+
+`--profile real` 会启用 `tools/notebook.py::REAL_OVERRIDES`：文本检测多尺度合并、径向标签去旋转、单位中心通道、几何/pose 兜底与标定鲁棒化；默认配置保持合成数据评测行为不变。`--profile real-aggressive` 再叠加 `AGGRESSIVE_DETECT_OVERRIDES`（更低 S0 阈值 + 多尺度/Hough），实测多检出约 29% 表盘但也会带来更多不可读候选。
+
+合成数据侧的可调项（重新生成并重训后生效）：`configs/synth.json` 的 `dial_ratio`、`font_pool`、`clutter_prob/clutter_texts/clutter_font`、`prop_prob`、`degradation`/`jpeg_quality_range`；`fonts` 放在 `dataset/font_files`，中文 clutter 需要 `clutter_font` 指定 CJK 字体文件。`export-labels --negative-dirs` 可把 digital/thermometer/multi 模式生成的无表盘场景并入 detect 负样本；CRNN 训练默认带 ±8° 旋转增强。
+
 ## 关联项目
 
 - [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)

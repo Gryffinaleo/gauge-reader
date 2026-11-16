@@ -51,4 +51,4 @@ tasks:
     lr: 0.001
     weight_decay: 0.0001
     weights_out: outputs/train/crnn/best.pt
-    augment: {brightness: 0.25, contrast: 0.25, blur: 0.3, noise: 0.2, jpeg: 0.3}
+    augment: {brightness: 0.25, contrast: 0.25, blur: 0.3, noise: 0.2, jpeg: 0.3, rotate: 0.3}

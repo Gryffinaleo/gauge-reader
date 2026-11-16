@@ -41,14 +41,18 @@ DEFAULTS: dict = {
     "camera_fov_deg": [35.0, 55.0],
     "instance_roll_deg": [-20.0, 20.0],
     "n_gauges": {"1": 0.60, "2": 0.30, "3": 0.10},
-    "dial_ratio": [0.35, 0.55],
+    "dial_ratio": [0.22, 0.55],
     "min_gauge_gap_px": 12.0,
     "wall_prob": 0.5,
     "wall_texture_prob": 0.5,
+    "prop_prob": 0.35,
     "text_size": [0.10, 0.14],
-    "font_pool": 8,
+    "font_pool": 16,
     "units": {"MPa": 0.7, "kPa": 0.3},
     "unit_text_size": [0.06, 0.09],
+    "clutter_prob": 0.5,
+    "clutter_texts": ["压力表", "压力表", "精密压力表"],
+    "clutter_font": "",
     "types": {"analog_dial": 1, "digital_display": 1, "mercury_thermometer": 1},
     "require_all_types": True,
     "layouts": {
@@ -76,8 +80,11 @@ DEFAULTS: dict = {
         "jpeg": 0.50,
         "exposure": 0.35,
         "glare": 0.25,
+        "shadow": 0.25,
+        "color_cast": 0.20,
         "vignette": 0.20,
     },
+    "jpeg_quality_range": [45, 90],
     "negative_prob": 0.05,
     "ood": {"degradation_boost": 1.5, "view_angle_boost": 10.0},
     "splits": {"train": 0.85, "val": 0.10, "ood": 0.05},
@@ -163,6 +170,21 @@ def _validate(cfg: dict) -> None:
     for name, value in degradation.items():
         if not 0.0 <= float(value) <= 1.0:
             raise ValueError(f"degradation.{name} must be in [0, 1], got {value}")
+    ratio = cfg.get("dial_ratio") or []
+    if not (isinstance(ratio, (list, tuple)) and len(ratio) == 2 and 0 < float(ratio[0]) < float(ratio[1]) <= 1.0):
+        raise ValueError(f"dial_ratio must be [lo, hi] with 0 < lo < hi <= 1, got {ratio}")
+    for name in ("prop_prob", "clutter_prob"):
+        if not 0.0 <= float(cfg.get(name, 0.0)) <= 1.0:
+            raise ValueError(f"{name} must be in [0, 1], got {cfg.get(name)}")
+    quality = cfg.get("jpeg_quality_range") or [45, 90]
+    if not (isinstance(quality, (list, tuple)) and len(quality) == 2
+            and 0 < int(quality[0]) <= int(quality[1]) <= 100):
+        raise ValueError(f"jpeg_quality_range must be [lo, hi] within 1..100, got {quality}")
+    if int(cfg.get("font_pool", 8)) <= 0:
+        raise ValueError("font_pool must be positive")
+    texts = cfg.get("clutter_texts") or []
+    if not isinstance(texts, (list, tuple)):
+        raise ValueError("clutter_texts must be a list of strings")
     _validate_composition(cfg)
 
 

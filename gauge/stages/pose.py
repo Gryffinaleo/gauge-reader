@@ -58,16 +58,44 @@ def geometry_from_keypoints(keypoints: dict) -> DialGeometry | None:
     distances = np.hypot(ring[:, 0] - center[0], ring[:, 1] - center[1])
     if np.any(distances < 4.0):
         return None
-    radius = ellipse_radius(center, ring)
-    if radius <= 0:
-        return None
+    ellipse = _centered_ellipse(np.asarray(center, dtype=float), ring)
+    if ellipse is None:
+        radius = ellipse_radius(center, ring)
+        if radius <= 0:
+            return None
+        return DialGeometry(
+            center=(float(center[0]), float(center[1])),
+            radius=float(radius),
+            ticks=[],
+            method="pose_ellipse",
+            n_inliers=int(len(ring)),
+        )
+    major, minor, theta = ellipse
     return DialGeometry(
         center=(float(center[0]), float(center[1])),
-        radius=float(radius),
+        radius=float(np.sqrt(major * minor)),
         ticks=[],
         method="pose_ellipse",
         n_inliers=int(len(ring)),
+        ellipse=(major, minor, theta),
     )
+
+
+def _centered_ellipse(center: np.ndarray, points: np.ndarray):
+    """Fit a centred conic to ring keypoints; returns (major, minor, theta_deg)."""
+    z = points - center
+    design = np.column_stack([z[:, 0] ** 2, 2.0 * z[:, 0] * z[:, 1], z[:, 1] ** 2])
+    coef, *_ = np.linalg.lstsq(design, np.ones(len(z)), rcond=None)
+    matrix = np.array([[coef[0], coef[1]], [coef[1], coef[2]]])
+    eigenvalues, eigenvectors = np.linalg.eigh(matrix)
+    if np.any(eigenvalues <= 0):
+        return None
+    # z^T M z = 1: the smaller eigenvalue gives the longer semi-axis.
+    major = float(1.0 / np.sqrt(eigenvalues[0]))
+    minor = float(1.0 / np.sqrt(eigenvalues[1]))
+    axis = eigenvectors[:, 0]
+    theta = float(np.degrees(np.arctan2(axis[1], axis[0])) % 180.0)
+    return major, minor, theta
 
 
 def ellipse_radius(center: np.ndarray, points: np.ndarray) -> float:
@@ -76,15 +104,12 @@ def ellipse_radius(center: np.ndarray, points: np.ndarray) -> float:
     The ellipse is centred on the ``center`` keypoint, so ``z^T M z = 1`` with
     ``z = point - center`` has three unknowns solved by least squares.
     """
+    ellipse = _centered_ellipse(np.asarray(center, dtype=float), points)
+    if ellipse is not None:
+        major, minor, _theta = ellipse
+        return float(np.sqrt(major * minor))
     z = points - center
-    design = np.column_stack([z[:, 0] ** 2, 2.0 * z[:, 0] * z[:, 1], z[:, 1] ** 2])
-    coef, *_ = np.linalg.lstsq(design, np.ones(len(z)), rcond=None)
-    matrix = np.array([[coef[0], coef[1]], [coef[1], coef[2]]])
-    eigenvalues = np.linalg.eigvalsh(matrix)
-    if np.any(eigenvalues <= 0):
-        return float(np.mean(np.hypot(z[:, 0], z[:, 1])))
-    semi_axes = 1.0 / np.sqrt(eigenvalues)
-    return float(np.sqrt(semi_axes[0] * semi_axes[1]))
+    return float(np.mean(np.hypot(z[:, 0], z[:, 1])))
 
 
 def pointer_from_keypoints(keypoints: dict) -> PointerPose | None:

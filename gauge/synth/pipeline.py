@@ -29,6 +29,7 @@ from gauge.synth.instances import (
     spawn_instance,
 )
 from gauge.synth.scene import (
+    add_industrial_props,
     add_wall,
     hide_default_objects,
     hide_sources,
@@ -164,7 +165,7 @@ def spawn_gauge(kind: str, idx: int, xy, roll: float, cfg: dict, catalog: list,
         rotate_deg = inst.read_frac * spec.span_deg
         pointer_rot = 180.0 - rotate_deg - (180.0 - spec.span_deg) / 2.0
         inst.pointer.rotation_euler = (0.0, 0.0, math.radians(pointer_rot))
-        build_dial(inst, font_pool, rng, cfg)
+        build_dial(inst, font_pool, rng, cfg, asset_root)
         return inst
     if kind == DIGITAL:
         spec = sample_digital(rng, cfg.get("digital") or {})
@@ -208,6 +209,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, font_pool: list, seed:
 
         if rng.random() < float(cfg.get("wall_prob", 0.5)):
             add_wall(rng, asset_root, cfg)
+        add_industrial_props(rng, cfg)
 
         if bucket == "frontal":
             view_angle = 0.0
@@ -296,6 +298,7 @@ def run_negative(cfg: dict, asset_root: Path, seed: int, out_dir: Path, split: s
     hide_default_objects()
     setup_world(asset_root, rng)
     add_wall(rng, asset_root, cfg)
+    add_industrial_props(rng, cfg)
     cam = bpy.data.objects["Camera"]
     fov_lo, fov_hi = cfg.get("camera_fov_deg", [35.0, 55.0])
     cam.data.angle = math.radians(rng.uniform(float(fov_lo), float(fov_hi)))

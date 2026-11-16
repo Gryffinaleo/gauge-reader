@@ -180,15 +180,43 @@ def _label_patch(doubled_strip: np.ndarray, x: int, y: int, w: int, h: int, thet
 def _normalize_text(text: str) -> str:
     return text.translate(_TRANS)
 
-def _pairing_tol(geometry) -> float:
-    angles = sorted(t.angle_deg for t in geometry.ticks)
-    if len(angles) >= 2:
-        gaps = [b - a for a, b in zip(angles, angles[1:])]
-        gaps.append(angles[0] + 360.0 - angles[-1])
+def _pairing_tol(geometry, angles: list[float] | None = None) -> float:
+    values = [t.angle_deg for t in geometry.ticks] if geometry.ticks else list(angles or [])
+    if len(values) >= 2:
+        ordered = sorted(float(value) % 360.0 for value in values)
+        gaps = [b - a for a, b in zip(ordered, ordered[1:])]
+        gaps.append(ordered[0] + 360.0 - ordered[-1])
         return max(5.0, min(gaps) / 2)
     return 8.0
 
-def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], list[float]]:
+
+def _rotate_patch(patch: np.ndarray, angle_deg: float) -> np.ndarray:
+    """Rotate a text patch on a padded canvas so the whole glyph stays visible."""
+    height, width = patch.shape[:2]
+    size = int(np.ceil(np.hypot(height, width))) + 2
+    canvas = np.full((size, size, patch.shape[2]), int(np.mean(patch)), dtype=patch.dtype)
+    y0 = (size - height) // 2
+    x0 = (size - width) // 2
+    canvas[y0:y0 + height, x0:x0 + width] = patch
+    matrix = cv2.getRotationMatrix2D((size / 2.0 - 0.5, size / 2.0 - 0.5), float(angle_deg), 1.0)
+    return cv2.warpAffine(canvas, matrix, (size, size), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_REPLICATE)
+
+
+def _rotation_candidates(angle_deg: float) -> tuple[float, float]:
+    """Gauge labels are printed radially; try both tangential orientations."""
+    return (90.0 - float(angle_deg), -90.0 - float(angle_deg))
+
+
+def _box_iou(a: list[float], b: list[float]) -> float:
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    return inter / max(1e-9, area_a + area_b - inter)
+
+def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], list[float], list[str]]:
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     n_cols = 720
     strip = unwrap_ring(
@@ -203,18 +231,23 @@ def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], l
         theta = ((x + bw / 2.0) % n_cols) / n_cols * 360.0
         patches.append(_label_patch(doubled, x + n_cols, y, bw, bh, theta))
         angles.append(theta)
-    return patches, angles
+    return patches, angles, ["value"] * len(patches)
 
-def _yolo_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], list[float]]:
-    from gauge.stages.geometry import angle_of_point
+def _text_boxes(crop: np.ndarray, cfg, trace: dict | None = None) -> list[list[float]]:
+    """Run the text detector at every configured scale and merge the boxes.
 
+    The previous implementation stopped at the first non-empty scale; on real
+    gauges that scale often only sees the large printed brand text, which then
+    suppresses the higher scales that would find the numeric labels.
+    """
     model = _get_text_model(cfg)
     base_imgsz = int(cfg.get("stages.scale.text_imgsz"))
     scales = cfg.get("stages.scale.text_multi_scale") or [1.0]
     if not str(cfg.get("stages.scale.text_weights", "")).lower().endswith(".pt"):
         # ONNX exports have a fixed input size, so multi-scale retries are torch-only.
         scales = [1.0]
-    boxes = None
+    raw: list[list[float]] = []
+    merge_all = bool(cfg.get("stages.scale.text_merge_all", False))
     for factor in scales:
         results = model.predict(
             crop, device=cfg.get("device"),
@@ -222,25 +255,58 @@ def _yolo_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], li
             imgsz=max(320, int(round(base_imgsz * float(factor)))),
             verbose=False,
         )
-        candidate = results[0].boxes
-        if candidate is not None and len(candidate) > 0:
-            boxes = candidate
+        boxes = results[0].boxes
+        if trace is not None:
+            trace.setdefault("boxes_per_scale", []).append(
+                {"factor": float(factor), "count": 0 if boxes is None else int(len(boxes))}
+            )
+        if boxes is None or len(boxes) == 0:
+            continue
+        for xyxy, conf in zip(boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy()):
+            raw.append([float(v) for v in xyxy] + [float(conf)])
+        if not merge_all:
             break
-    if boxes is None:
-        return [], []
+    if not merge_all:
+        if trace is not None:
+            trace["boxes_merged"] = len(raw)
+        return raw
+    merge_iou = float(cfg.get("stages.scale.text_merge_iou", 0.5))
+    merged: list[list[float]] = []
+    for box in sorted(raw, key=lambda item: item[4], reverse=True):
+        if all(_box_iou(box, other) <= merge_iou for other in merged):
+            merged.append(box)
+    if trace is not None:
+        trace["boxes_merged"] = len(merged)
+    return merged
+
+
+def _yolo_patches(crop: np.ndarray, geometry, cfg,
+                  trace: dict | None = None) -> tuple[list[np.ndarray], list[float], list[str]]:
+    from gauge.stages.geometry import angle_of_point
+
+    boxes = _text_boxes(crop, cfg, trace)
     height, width = crop.shape[:2]
     ring_in = float(cfg.get("stages.scale.text_ring_in", 0.35))
     ring_out = float(cfg.get("stages.scale.text_ring_out", 1.05))
-    patches, angles = [], []
-    for (x1, y1, x2, y2) in boxes.xyxy.cpu().numpy():
+    unit_in = float(cfg.get("stages.scale.unit_ring_in", 0.10))
+    min_height = float(cfg.get("stages.scale.text_min_height_ratio", 0.0)) * geometry.radius
+    max_size = max(24.0, geometry.radius * float(cfg.get("stages.scale.text_max_size_ratio", 0.40)))
+    patches, angles, kinds = [], [], []
+    for (x1, y1, x2, y2, _conf) in boxes:
         bw, bh = float(x2 - x1), float(y2 - y1)
-        if bw < 3 or bh < 3:
+        if bw < 3 or bh < 3 or max(bw, bh) > max_size:
             continue
         center_x, center_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         distance = float(np.hypot(center_x - geometry.center[0], center_y - geometry.center[1]))
-        if not (ring_in * geometry.radius <= distance <= ring_out * geometry.radius):
+        ratio = distance / max(float(geometry.radius), 1e-6)
+        if ring_in <= ratio <= ring_out:
+            kind = "value"
+        elif unit_in <= ratio < ring_in:
+            kind = "unit"
+        else:
             continue
-        if max(bw, bh) > max(24.0, geometry.radius * 0.40):
+        if kind == "value" and bh < min_height:
+            # Real labels are large; small spec/brand text is the main OCR garbage source.
             continue
         pad = max(1.0, bh * 0.12)
         tx1, ty1 = int(max(0, x1 - pad)), int(max(0, y1 - pad))
@@ -249,51 +315,144 @@ def _yolo_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], li
             continue
         patches.append(crop[ty1:ty2, tx1:tx2].copy())
         angles.append(angle_of_point(geometry, (center_x, center_y)))
-    return patches, angles
+        kinds.append(kind)
+    return patches, angles, kinds
 
-def _recognize_scale_marks(crop: np.ndarray, geometry, cfg) -> tuple[list[ScaleMark], str | None]:
-    recognizer = _get_recognizer(cfg)
-    if cfg.get("stages.scale.detector", "yolo") == "yolo":
-        patches, angles = _yolo_patches(crop, geometry, cfg)
-    else:
-        patches, angles = _polar_patches(crop, geometry, cfg)
-    if not patches:
-        return [], None
+def _text_score(text: str, conf: float) -> float:
+    """Prefer valid numbers/units over confident garbage when choosing an orientation."""
+    normalized = _normalize_text(text.strip())
+    valid = bool(_NUM_RE.match(normalized)) or _UNIT_MAP.get(normalized.lower()) is not None
+    return float(conf) + (0.5 if valid else 0.0)
 
-    min_conf = float(cfg.get("stages.scale.min_conf"))
-    tol = _pairing_tol(geometry)
-    marks = []
+
+def _parse_marks(candidates: list[tuple[str, float, float, str]], min_conf: float):
+    marks: list[ScaleMark] = []
     unit = None
     unit_conf = -1.0
-    for (text, conf), theta in zip(recognizer.recognize(patches), angles):
+    for text, conf, theta, kind in candidates:
         text = _normalize_text(text.strip())
-        if conf < min_conf or len(text) > _MAX_TEXT_LEN:
+        if conf < min_conf or not text or len(text) > _MAX_TEXT_LEN:
             continue
         canonical = _UNIT_MAP.get(text.lower())
         if canonical is not None:
             if conf > unit_conf:
                 unit, unit_conf = canonical, conf
             continue
+        if kind == "unit":
+            # Centre-band patches are for unit text only; printed spec numbers live there.
+            continue
         if not _NUM_RE.match(text):
             continue
         if abs(float(text)) > _MAX_VALUE:
             continue
-        marks.append(ScaleMark(angle_deg=theta, value=float(text), text=text, source=SOURCE_CRNN, conf=conf))
+        marks.append(ScaleMark(angle_deg=theta, value=float(text), text=text,
+                               source=SOURCE_CRNN, conf=conf))
+    return marks, unit
 
-    marks.sort(key=lambda m: (-m.conf, m.angle_deg))
+
+def _repair_decimal_shift(marks: list[ScaleMark]) -> list[ScaleMark]:
+    """Fix OCR that drops the decimal point on a decimal gauge (1.2 -> 12)."""
+    decimal_values = [float(mark.value) for mark in marks if "." in (mark.text or "")]
+    if len(decimal_values) < 2:
+        return marks
+    limit = 5.0 * max(decimal_values)
+    for mark in marks:
+        text = mark.text or ""
+        if "." not in text and float(mark.value) > limit:
+            mark.value = float(mark.value) / 10.0
+    return marks
+
+
+def _prune_value_outliers(marks: list[ScaleMark]) -> list[ScaleMark]:
+    """Drop gross OCR outliers (e.g. 1.2 read as 12) before calibration."""
+    if len(marks) < 4:
+        return marks
+    values = np.array([mark.value for mark in marks], dtype=float)
+    median = float(np.median(values))
+    mad = float(np.median(np.abs(values - median)))
+    if mad <= 1e-9:
+        return marks
+    limit = 4.0 * mad
+    kept = [mark for mark in marks if abs(float(mark.value) - median) <= limit]
+    return kept if len(kept) >= 3 else marks
+
+
+def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
+                           trace: dict | None = None) -> tuple[list[ScaleMark], str | None]:
+    recognizer = _get_recognizer(cfg)
+    if cfg.get("stages.scale.detector", "yolo") == "yolo":
+        patches, angles, kinds = _yolo_patches(crop, geometry, cfg, trace=trace)
+    else:
+        patches, angles, kinds = _polar_patches(crop, geometry, cfg)
+    if trace is not None:
+        trace["patches"] = len(patches)
+    if not patches:
+        return [], None
+
+    min_conf = float(cfg.get("stages.scale.min_conf"))
+    results = list(recognizer.recognize(patches))
+    rotate_mode = str(cfg.get("stages.scale.text_rotate", "off")).lower()
+    if rotate_mode == "auto":
+        retry: list[tuple[int, float]] = []
+        for index, (text, conf) in enumerate(results):
+            normalized = _normalize_text(text.strip())
+            expected = bool(_NUM_RE.match(normalized)) or _UNIT_MAP.get(normalized.lower()) is not None
+            if conf < min_conf or not expected:
+                for rotation in _rotation_candidates(angles[index]):
+                    retry.append((index, rotation))
+        if retry:
+            rotated_patches = [_rotate_patch(patches[index], rotation) for index, rotation in retry]
+            rotated_results = recognizer.recognize(rotated_patches)
+            for (index, _rotation), alternative in zip(retry, rotated_results):
+                if _text_score(*alternative) > _text_score(*results[index]):
+                    results[index] = alternative
+
+    candidates: list[tuple[str, float, float, str]] = []
+    if trace is not None:
+        trace["recognized"] = []
+    for (text, conf), theta, kind in zip(results, angles, kinds):
+        candidates.append((text, conf, theta, kind))
+        if trace is not None:
+            trace["recognized"].append({"text": text, "conf": round(conf, 3),
+                                        "angle": round(theta, 1), "kind": kind})
+
+    marks, unit = _parse_marks(candidates, min_conf)
+    min_pairs = int(cfg.get("stages.calibration.min_pairs"))
+    loose = float(cfg.get("stages.scale.min_conf_loose", min_conf))
+    if len(marks) < min_pairs and loose < min_conf:
+        loose_marks, loose_unit = _parse_marks(candidates, loose)
+        if len(loose_marks) > len(marks):
+            marks, unit = loose_marks, unit or loose_unit
+            if trace is not None:
+                trace["used_loose_conf"] = loose
+
+    tol = _pairing_tol(
+        geometry,
+        [mark.angle_deg for mark in marks] if cfg.get("stages.scale.adaptive_pairing_tol", False) else None,
+    )
+    marks.sort(key=lambda mark: (-mark.conf, mark.angle_deg))
     kept: list[ScaleMark] = []
     for mark in marks:
-        if all(abs(angle_diff_deg(mark.angle_deg, k.angle_deg)) > tol for k in kept):
+        if all(abs(angle_diff_deg(mark.angle_deg, other.angle_deg)) > tol for other in kept):
             kept.append(mark)
     if geometry.ticks:
         for mark in kept:
-            nearest = min(geometry.ticks, key=lambda t: abs(angle_diff_deg(mark.angle_deg, t.angle_deg)))
+            nearest = min(geometry.ticks, key=lambda tick: abs(angle_diff_deg(mark.angle_deg, tick.angle_deg)))
             if abs(angle_diff_deg(mark.angle_deg, nearest.angle_deg)) <= tol:
                 mark.angle_deg = nearest.angle_deg
-    kept.sort(key=lambda m: m.angle_deg)
+    kept.sort(key=lambda mark: mark.angle_deg)
+    if cfg.get("stages.scale.repair_decimal_shift", False):
+        kept = _repair_decimal_shift(kept)
+    if cfg.get("stages.scale.prune_outliers", False):
+        kept = _prune_value_outliers(kept)
+    if trace is not None:
+        trace["marks"] = [{"text": mark.text, "value": mark.value, "conf": round(mark.conf, 3),
+                           "angle": round(mark.angle_deg, 1)} for mark in kept]
+        trace["unit"] = unit
     return kept, unit
 
-def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[ScaleMark], str, str | None]:
+def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict,
+                     trace: dict | None = None) -> tuple[list[ScaleMark], str, str | None]:
     """Return (marks, source, unit); source is "crnn", "registry" or "none"."""
     mode = cfg.get("stages.calibration.scale_source")
     engine = cfg.get("stages.scale.engine")
@@ -308,7 +467,7 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, reg: dict) -> tuple[list[S
                 raise FileNotFoundError(f"Weight not found：{missing[0]}")
             logger.info("Weight not found, changed to reference values: %s", missing[0])
         else:
-            marks, unit = _recognize_scale_marks(crop, geometry, cfg)
+            marks, unit = _recognize_scale_marks(crop, geometry, cfg, trace=trace)
             if marks:
                 source = SOURCE_CRNN
 

@@ -1,6 +1,7 @@
 """Blender scene setup: render settings, world lighting and the backdrop wall."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import bpy
@@ -163,6 +164,40 @@ def _textured_material(name: str, image_path: Path, rng):
     bsdf.inputs["Roughness"].default_value = roughness
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
+
+
+def add_industrial_props(rng, cfg: dict | None = None) -> None:
+    """Loose industrial background props (pipes/panels) so real scenes are less foreign.
+
+    Kept behind the dial plane and away from the frame centre so gauges stay
+    unoccluded; disabled by ``prop_prob: 0``.
+    """
+    cfg = cfg or {}
+    probability = float(cfg.get("prop_prob", 0.0))
+    if probability <= 0.0 or rng.random() >= probability:
+        return
+    from gauge.synth import meshkit
+
+    tone = rng.uniform(0.20, 0.55)
+    material = meshkit.principled_material(
+        f"{GEN_PREFIX}prop_metal", color=(tone, tone * rng.uniform(0.9, 1.0), tone * 0.9, 1.0),
+        metallic=rng.uniform(0.4, 0.9), roughness=rng.uniform(0.25, 0.7),
+    )
+    side = rng.choice((-1.0, 1.0))
+    y = side * rng.uniform(0.7, 1.1)
+    z = rng.uniform(-0.45, -0.25)
+    meshkit.add_cylinder(
+        f"{GEN_PREFIX}prop_pipe", rng.uniform(0.10, 0.20), rng.uniform(4.0, 7.0),
+        (rng.uniform(-0.5, 0.5), y, z), material=material,
+        rotation=(0.0, math.pi / 2.0, 0.0), segments=24,
+    )
+    if rng.random() < 0.6:
+        meshkit.add_box(
+            f"{GEN_PREFIX}prop_panel",
+            (rng.uniform(1.2, 2.6), rng.uniform(0.8, 1.6), rng.uniform(0.12, 0.28)),
+            (rng.uniform(-1.2, 1.2), side * rng.uniform(1.3, 1.9), rng.uniform(-0.55, -0.35)),
+            material=material,
+        )
 
 
 def add_wall(rng, asset_root: Path | None = None, cfg: dict | None = None) -> None:

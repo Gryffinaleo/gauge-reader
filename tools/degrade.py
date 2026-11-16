@@ -49,6 +49,21 @@ def _glare(image: np.ndarray, rng) -> np.ndarray:
     return np.clip(image.astype(np.float32) + alpha, 0, 255).astype(np.uint8)
 
 
+def _shadow(image: np.ndarray, rng) -> np.ndarray:
+    height, width = image.shape[:2]
+    y0 = int(rng.uniform(0.0, 0.7) * height)
+    y1 = min(height, y0 + int(rng.uniform(0.2, 0.6) * height))
+    strength = rng.uniform(0.15, 0.45)
+    mask = np.ones((height, width), dtype=np.float32)
+    mask[y0:y1, :] -= strength
+    return np.clip(image.astype(np.float32) * mask[..., None], 0, 255).astype(np.uint8)
+
+
+def _color_cast(image: np.ndarray, rng) -> np.ndarray:
+    gains = np.array([rng.uniform(0.88, 1.12) for _ in range(3)], dtype=np.float32)
+    return np.clip(image.astype(np.float32) * gains[None, None, :], 0, 255).astype(np.uint8)
+
+
 def _vignette(image: np.ndarray, rng) -> np.ndarray:
     height, width = image.shape[:2]
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
@@ -85,15 +100,21 @@ def degrade_image(image: np.ndarray, rng, config: dict, boost: float = 1.0) -> t
     if rng.random() < probability("glare"):
         image = _glare(image, rng)
         params["glare"] = True
+    if rng.random() < probability("shadow"):
+        image = _shadow(image, rng)
+        params["shadow"] = True
+    if rng.random() < probability("color_cast"):
+        image = _color_cast(image, rng)
+        params["color_cast"] = True
     if rng.random() < probability("vignette"):
         image = _vignette(image, rng)
         params["vignette"] = True
-    quality = 92
+    quality_range = config.get("jpeg_quality_range") or [45, 90]
+    quality = int(rng.randint(int(quality_range[0]), int(quality_range[1])))
     if rng.random() < probability("jpeg"):
-        quality = rng.randint(40, 92)
         params["jpeg"] = quality
     elif params:
-        quality = rng.randint(75, 92)
+        quality = int(rng.randint(70, 92))
     return image, {**params, "quality": quality}
 
 

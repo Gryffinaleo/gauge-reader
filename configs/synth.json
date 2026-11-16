@@ -672,7 +672,7 @@
   "3": 0.1
  },
  "dial_ratio": [
-  0.35,
+  0.22,
   0.55
  ],
  "min_gauge_gap_px": 12.0,
@@ -682,7 +682,7 @@
   0.1,
   0.14
  ],
- "font_pool": 8,
+ "font_pool": 16,
  "units": {
   "MPa": 0.7,
   "kPa": 0.3
@@ -698,8 +698,22 @@
   "jpeg": 0.5,
   "exposure": 0.35,
   "glare": 0.25,
+  "shadow": 0.25,
+  "color_cast": 0.2,
   "vignette": 0.2
  },
+ "jpeg_quality_range": [
+  45,
+  90
+ ],
+ "clutter_prob": 0.5,
+ "clutter_texts": [
+  "压力表",
+  "压力表",
+  "精密压力表"
+ ],
+ "clutter_font": "",
+ "prop_prob": 0.35,
  "negative_prob": 0.05,
  "ood": {
   "degradation_boost": 1.5,

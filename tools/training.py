@@ -233,10 +233,27 @@ def _crnn_items(root: Path, split: str) -> list[tuple[Path, str]]:
     return items
 
 
+def _rotate_strip(image, angle_deg: float):
+    import cv2
+    import numpy as np
+
+    height, width = image.shape[:2]
+    size = int(np.ceil(np.hypot(height, width))) + 2
+    canvas = np.full((size, size), int(np.mean(image)), dtype=image.dtype)
+    y0 = (size - height) // 2
+    x0 = (size - width) // 2
+    canvas[y0:y0 + height, x0:x0 + width] = image
+    matrix = cv2.getRotationMatrix2D((size / 2.0 - 0.5, size / 2.0 - 0.5), float(angle_deg), 1.0)
+    return cv2.warpAffine(canvas, matrix, (size, size), flags=cv2.INTER_LINEAR,
+                          borderMode=cv2.BORDER_REPLICATE)
+
+
 def _augment_strip(image, augment: dict):
     import cv2
     import numpy as np
 
+    if augment.get("rotate") and np.random.random() < float(augment["rotate"]):
+        image = _rotate_strip(image, float(np.random.uniform(-8.0, 8.0)))
     if augment.get("brightness"):
         delta = float(augment["brightness"]) * 255.0
         image = np.clip(image.astype(np.float32) + np.random.uniform(-delta, delta), 0, 255).astype(np.uint8)

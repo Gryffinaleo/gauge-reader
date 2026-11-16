@@ -15,6 +15,8 @@ def run_geometry(crop: np.ndarray, obb_boxes: list, cfg) -> DialGeometry | None:
         geo = _circle_fit_from_obb(crop, obb_boxes, cfg)
     if geo is None:
         geo = _hough_geometry(crop, cfg)
+    if geo is None and cfg.get("stages.geometry.prior_fallback", True):
+        geo = _prior_circle_fit(crop, cfg)
     return geo
 
 
@@ -157,6 +159,71 @@ def _circle_fit_from_obb(crop, obb_boxes, cfg) -> DialGeometry | None:
             )
     return None
 
+def _radial_tick_angles(gray: np.ndarray, cx: float, cy: float, radius: float) -> list[float]:
+    angles, dirs = angle_bins()
+    radii = np.linspace(radius * 0.80, radius * 0.98, 24)
+    dark = (gray < np.maximum(80, int(np.percentile(gray, 25)))).astype(np.float32)
+    proj = ring_profile(gray, cx, cy, dirs, radii, dark)
+    proj /= len(radii)
+    thr = proj.max() * 0.4
+    on = proj > thr
+    n_bins = len(angles)
+    if on.all():
+        return []
+    start0 = int(np.flatnonzero(~on)[0])
+    order = np.roll(np.arange(n_bins), -start0)
+    ticks: list[float] = []
+    k = 0
+    while k < n_bins:
+        if not on[order[k]]:
+            k += 1
+            continue
+        m = k
+        while m < n_bins and on[order[m]]:
+            m += 1
+        rad = np.radians(angles[order[k:m]])
+        ang = float(np.degrees(np.arctan2(np.sin(rad).mean(), np.cos(rad).mean())))
+        ticks.append((ang + 360.0) % 360.0)
+        k = m
+    return ticks
+
+
+def _prior_circle_fit(crop: np.ndarray, cfg) -> DialGeometry | None:
+    """Fit the dial circle from a crop-center/radius prior, then read radial ticks.
+
+    The detection crop is a tight dial box, so the crop centre and half of its
+    short side are strong priors. On real photos this rescues crops where the
+    OBB tick boxes and the generic Hough fallback both fail.
+    """
+    min_ticks = int(cfg.get("stages.geometry.min_ticks"))
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 1.5)
+    height, width = gray.shape[:2]
+    expected = 0.5 * float(min(height, width) - 2)
+    circles = cv2.HoughCircles(
+        blur, cv2.HOUGH_GRADIENT, dp=1, minDist=min(height, width) // 4,
+        param1=100, param2=18, minRadius=int(expected * 0.45), maxRadius=int(expected * 1.05),
+    )
+    cx, cy, radius = width / 2.0, height / 2.0, expected
+    if circles is not None and len(circles[0]) > 0:
+        best = min(
+            circles[0][:12],
+            key=lambda item: (float(np.hypot(item[0] - width / 2.0, item[1] - height / 2.0))
+                              + abs(float(item[2]) - expected)) / max(expected, 1.0),
+        )
+        cx, cy, radius = float(best[0]), float(best[1]), float(best[2])
+    if not (0 <= cx < width and 0 <= cy < height) or radius <= 1.0:
+        return None
+    tick_angles = _radial_tick_angles(gray, cx, cy, radius)
+    if len(tick_angles) < min_ticks:
+        return None
+    ticks = [TickMark(angle_deg=angle, center=(cx, cy), length=0.0) for angle in tick_angles]
+    ticks.sort(key=lambda tick: tick.angle_deg)
+    return DialGeometry(
+        center=(cx, cy), radius=radius, ticks=ticks, method="prior_circle", n_inliers=len(ticks),
+    )
+
+
 def _hough_geometry(crop, cfg) -> DialGeometry | None:
     min_ticks = int(cfg.get("stages.geometry.min_ticks"))
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
@@ -170,36 +237,11 @@ def _hough_geometry(crop, cfg) -> DialGeometry | None:
     if circles is None:
         return None
     cx, cy, radius = (float(v) for v in circles[0][0])
-
-    angles, dirs = angle_bins()
-    radii = np.linspace(radius * 0.80, radius * 0.98, 24)
-    dark = (gray < np.maximum(80, int(np.percentile(gray, 25)))).astype(np.float32)
-    proj = ring_profile(gray, cx, cy, dirs, radii, dark)
-    proj /= len(radii)
-
-    thr = proj.max() * 0.4
-    on = proj > thr
-    n_bins = len(angles)
-    if on.all():
+    tick_angles = _radial_tick_angles(gray, cx, cy, radius)
+    if len(tick_angles) < min_ticks:
         return None
-    start0 = int(np.flatnonzero(~on)[0])
-    order = np.roll(np.arange(n_bins), -start0)
-    ticks = []
-    k = 0
-    while k < n_bins:
-        if not on[order[k]]:
-            k += 1
-            continue
-        m = k
-        while m < n_bins and on[order[m]]:
-            m += 1
-        rad = np.radians(angles[order[k:m]])
-        ang = float(np.degrees(np.arctan2(np.sin(rad).mean(), np.cos(rad).mean())))
-        ticks.append(TickMark(angle_deg=(ang + 360.0) % 360.0, center=(cx, cy), length=0.0))
-        k = m
-    if len(ticks) < min_ticks:
-        return None
-    ticks.sort(key=lambda t: t.angle_deg)
+    ticks = [TickMark(angle_deg=angle, center=(cx, cy), length=0.0) for angle in tick_angles]
+    ticks.sort(key=lambda tick: tick.angle_deg)
     return DialGeometry(
         center=(cx, cy), radius=radius, ticks=ticks, method="hough", n_inliers=len(ticks)
     )

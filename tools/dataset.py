@@ -73,6 +73,8 @@ def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
     s.add_argument("--limit", type=int, default=None, help="Only export first N scenes (for debugging)")
     s.add_argument("--crnn-height", type=int, default=32)
     s.add_argument("--crnn-width", type=int, default=128)
+    s.add_argument("--negative-dirs", nargs="*", default=None,
+                   help="Extra dataset roots whose scenes are added as empty-label detect negatives")
     s.set_defaults(func=cmd_export_labels)
 
 
@@ -426,7 +428,8 @@ def _write_data_yaml(path: Path, task_dir: Path, names: list[str], pose: bool) -
 
 
 def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
-                 crop_margin: float = 0.02, full_frame: bool = False) -> dict:
+                 crop_margin: float = 0.02, full_frame: bool = False,
+                 negative_dirs: tuple[Path, ...] = ()) -> dict:
     task_dir = out_root / task
     splits = {scene["split"] for scene in scenes} | {"train", "val"}
     for split in splits:
@@ -485,6 +488,28 @@ def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
         objects += len(lines)
         bar.set_postfix(objects=objects)
     _write_data_yaml(out_root / f"{task}.yaml", task_dir, TASK_NAMES[task], pose=task == "pose")
+    if task == "detect" and negative_dirs:
+        for source in negative_dirs:
+            source = Path(source)
+            if not (source / "annotations").is_dir():
+                print(f"[warn] negative source has no annotations: {source}")
+                continue
+            prefix = source.name
+            for scene in _load_scenes(source, None):
+                split = scene["split"]
+                image = scene["image"]
+                if not image.is_file():
+                    continue
+                dest = task_dir / "images" / split / f"{prefix}_{image.name}"
+                if not dest.exists():
+                    try:
+                        os.link(image, dest)
+                    except OSError:
+                        shutil.copy2(image, dest)
+                (task_dir / "labels" / split / f"{prefix}_{image.stem}.txt").write_text(
+                    "", encoding="utf-8")
+                counts[split] = counts.get(split, 0) + 1
+        print(f"detect negatives: {len(negative_dirs)} source dir(s)")
     print(f"{task}: domain={'crop' if crop_domain else 'full'} "
           f"scenes={counts.get('train', 0)}/{counts.get('val', 0)}/{counts.get('ood', 0)} "
           f"objects={objects}")
@@ -571,11 +596,13 @@ def _selected_formats(spec: str) -> list[str]:
 def export_labels(source: str | Path = "dataset/synth", out: str = "all",
                   out_root: str | Path = EXPORT_ROOT, crop_margin: float = 0.02,
                   full_frame: bool = False, limit: int | None = None,
-                  crnn_height: int = 32, crnn_width: int = 128) -> None:
+                  crnn_height: int = 32, crnn_width: int = 128,
+                  negative_dirs: tuple[str, ...] | list[str] | None = None) -> None:
     """Export the synthetic dataset as YOLO / CRNN training labels."""
     formats = _selected_formats(out)
     out_root = Path(out_root)
     scenes = _load_scenes(Path(source), limit)
+    negative_paths = tuple(Path(item) for item in (negative_dirs or ()))
     print(f"scenes={len(scenes)} source={source} out_root={out_root}")
     for fmt in formats:
         target = out_root / fmt
@@ -585,11 +612,13 @@ def export_labels(source: str | Path = "dataset/synth", out: str = "all",
             _export_crnn(scenes, target, crnn_height, crnn_width)
         else:
             _export_yolo(scenes, out_root, fmt,
-                         crop_margin=crop_margin, full_frame=full_frame)
+                         crop_margin=crop_margin, full_frame=full_frame,
+                         negative_dirs=negative_paths)
     print(f"datasets -> {out_root.resolve()}")
 
 
 def cmd_export_labels(args: argparse.Namespace) -> None:
     export_labels(args.source, out=args.out, out_root=args.out_root,
                   crop_margin=args.crop_margin, full_frame=args.full_frame,
-                  limit=args.limit, crnn_height=args.crnn_height, crnn_width=args.crnn_width)
+                  limit=args.limit, crnn_height=args.crnn_height, crnn_width=args.crnn_width,
+                  negative_dirs=args.negative_dirs)

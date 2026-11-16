@@ -11,7 +11,8 @@ from gauge.core.types import (
     ScaleMark,
 )
 
-def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg) -> tuple[Calibration | None, float | None, str]:
+def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg,
+                    geometry=None) -> tuple[Calibration | None, float | None, str]:
     pairs = sorted((m for m in marks if m.value is not None), key=lambda m: m.value)
     if not pairs:
         return None, None, "no valid scale marks"
@@ -55,13 +56,29 @@ def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg) -> tuple[Cal
         idx = np.arange(n)
 
     cal = _fit_line(s_arr[idx], values[idx], [pairs[k] for k in idx], source=SOURCE_CRNN)
-    span_all = float(s_arr.max() - s_arr.min())
-    span_in = float(s_arr[idx].max() - s_arr[idx].min())
+    if cfg.get("stages.calibration.snap_values", False) and len(idx) >= 3:
+        snapped = _snap_values(values[idx], tol_v)
+        if not np.allclose(snapped, values[idx]):
+            for k, value in zip(idx, snapped):
+                pairs[k].value = float(value)
+            values = np.array([m.value for m in pairs], dtype=float)
+            cal = _fit_line(s_arr[idx], values[idx], [pairs[k] for k in idx], source=SOURCE_CRNN)
+    coverage_mode = str(cfg.get("stages.calibration.coverage_mode", "marks")).lower()
+    if coverage_mode == "ticks" and geometry is not None and len(geometry.ticks) >= 3:
+        tick_span = _circular_span([tick.angle_deg for tick in geometry.ticks])
+        span_all = tick_span if tick_span > 1.0 else float(s_arr.max() - s_arr.min())
+        span_in = _circular_span([pairs[k].angle_deg for k in idx])
+    else:
+        span_all = float(s_arr.max() - s_arr.min())
+        span_in = float(s_arr[idx].max() - s_arr[idx].min())
     min_ratio = float(cfg.get("stages.calibration.min_span_ratio"))
+    if span_all <= 1e-9:
+        return None, None, "degenerate scale mark geometry"
     if span_in < min_ratio * span_all:
-        return None, None, f"insufficient inlier coverage (inlier span ratio {span_in / span_all:.0%} < {min_ratio:.0%})"
+        ratio = span_in / span_all
+        return None, None, f"insufficient inlier coverage (inlier span ratio {ratio:.0%} < {min_ratio:.0%})"
 
-    if len(idx) >= 3:
+    if len(idx) >= 3 and cfg.get("stages.calibration.enforce_uniform", True):
         v_sorted = values[idx]
         diffs = np.diff(v_sorted)
         step = float(np.median(diffs))
@@ -73,6 +90,24 @@ def run_calibration(pose: PointerPose, marks: list[ScaleMark], cfg) -> tuple[Cal
 
     return _finalize(cal, pose, pairs[0], s_arr, tol_v, cfg)
 
+
+def _snap_values(values: np.ndarray, tol: float) -> np.ndarray:
+    """Snap OCR'd labels onto their best arithmetic progression when they are close."""
+    ordered = np.sort(values)
+    diffs = np.diff(ordered)
+    if len(diffs) == 0:
+        return values.copy()
+    step = float(np.median(diffs))
+    if step <= tol:
+        return values.copy()
+    base = float(ordered[0])
+    snapped = np.round((values - base) / step) * step + base
+    mask = np.abs(snapped - values) <= tol
+    out = values.copy()
+    out[mask] = snapped[mask]
+    return out
+
+
 def _finalize(cal, pose, ref_mark: ScaleMark, s_arr, tol_v, cfg):
     if cal.max_residual > tol_v:
         return cal, None, f"calibration residual exceeds threshold ({cal.max_residual:.4g} > {tol_v:.4g})"
@@ -83,6 +118,16 @@ def _finalize(cal, pose, ref_mark: ScaleMark, s_arr, tol_v, cfg):
     if s_p < s_min - margin or s_p > s_max + margin:
         return cal, None, "pointer out of calibration range"
     return cal, value, ""
+
+
+def _circular_span(angles: list[float]) -> float:
+    values = sorted(float(value) % 360.0 for value in angles)
+    if len(values) < 2:
+        return 0.0
+    gaps = [b - a for a, b in zip(values, values[1:])]
+    gaps.append(values[0] + 360.0 - values[-1])
+    return float(360.0 - max(gaps))
+
 
 def _unwrap(angles: list[float]) -> list[float]:
     out = [0.0]
