@@ -290,6 +290,9 @@ else:
 PY
 )"
 fi
+if [[ -z "$OUT" && -n "$MODE" ]]; then
+  OUT="dataset/synth/$MODE"
+fi
 OUT="${OUT:-dataset/synth}"
 
 COMMIT="${GIT_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || true)}"
