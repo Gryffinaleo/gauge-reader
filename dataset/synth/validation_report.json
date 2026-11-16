@@ -1,8 +1,0 @@
-{
- "dataset": "/root/autodl-fs/gauge-reader/dataset/synth",
- "files": 4995,
- "ok": 4995,
- "failed": 0,
- "gauges": 7035,
- "failures": []
-}
