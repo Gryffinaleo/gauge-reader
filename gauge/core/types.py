@@ -10,6 +10,13 @@ CLASS_POINTER = 2
 OBB_CLASS_NAMES = ("scale", "center", "pointer")
 DETECT_CLASS_NAMES = ("clock",)
 
+ANALOG = "analog_dial"
+DIGITAL = "digital_display"
+MERCURY = "mercury_thermometer"
+GAUGE_TYPES = (ANALOG, DIGITAL, MERCURY)
+GAUGE_TYPE_IDS = {name: index for index, name in enumerate(GAUGE_TYPES)}
+ROUTER_NAMES = list(GAUGE_TYPES)
+
 SOURCE_CRNN = "crnn"
 SOURCE_REGISTRY = "registry"
 SOURCE_NONE = "none"
@@ -25,6 +32,8 @@ class DialDetection:
     bbox: np.ndarray
     conf: float
     crop: np.ndarray
+    cls_id: int | None = None
+    gauge_type: str | None = None
 
 @dataclass
 class TickMark:
@@ -81,7 +90,14 @@ class DialReading:
     pointer: PointerPose | None = None
     scale_marks: list = field(default_factory=list)
     calibration: Calibration | None = None
+    gauge_type: str | None = None
+    branch: str | None = None
+    display_text: str | None = None
+    display_conf: float | None = None
+    column_top: tuple | None = None
+    column_fraction: float | None = None
+    route_conf: float | None = None
 
     @property
     def ok(self) -> bool:
-        return not self.rejected
+        return not self.rejected and self.value is not None

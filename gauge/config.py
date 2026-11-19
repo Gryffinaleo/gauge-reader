@@ -38,6 +38,25 @@ DEFAULTS: dict = {
     "variant": "obb",
     "device": "cpu",
     "stages": {
+        "router": {
+            "method": "off",
+            "weights": None,
+            "conf": 0.35,
+            "imgsz": 1280,
+            "iou": 0.5,
+            "max_det": 30,
+            "names": ["analog_dial", "digital_display", "mercury_thermometer"],
+        },
+        "digital": {
+            "screen": {"weights": None, "conf": 0.25, "imgsz": 1280},
+            "crnn": {"weights": None, "input_height": 32, "input_width": 128, "min_conf": 0.0},
+            "unit": {"weights": None, "classes": None, "required": False},
+        },
+        "thermometer": {
+            "thermo_pose": {"weights": None, "conf": 0.25, "imgsz": 1280},
+            "range": {"weights": None, "classes": None},
+            "column_margin": 0.02,
+        },
         "detect": {
             "method": "yolo",
             "weights": "outputs/train/detect/weights/best.pt",

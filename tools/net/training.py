@@ -10,8 +10,22 @@ from pathlib import Path
 import yaml
 
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
-TRAIN_TASKS = ("detect", "obb", "pose", "text", "crnn")
-TRAINER_BY_TASK = {"text": "detect"}
+TRAIN_TASKS = (
+    "detect", "obb", "pose", "text", "router", "crnn",
+    "screen", "thermo_pose", "unit", "range",
+)
+TRAINER_BY_TASK = {
+    "text": "detect",
+    "router": "detect",
+    "screen": "pose",
+    "thermo_pose": "pose",
+    "unit": "classify",
+    "range": "classify",
+}
+TASK_DIR_NAMES = {
+    "detect", "obb", "pose", "text", "router", "crnn",
+    "screen", "thermo_pose", "unit", "range",
+}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRAIN_CONFIG = REPO_ROOT / "configs" / "train.yaml"
 GLOBAL_OPTION_KEYS = ("device", "project", "val_project", "epochs", "batch", "imgsz",
@@ -77,6 +91,7 @@ def _training_options(task: str) -> argparse.Namespace:
         config=str(DEFAULT_TRAIN_CONFIG),
         task=task,
         data=None,
+        dataset=None,
         model=None,
         name=None,
         device=None,
@@ -115,6 +130,47 @@ def _apply_options(base: argparse.Namespace, overrides: dict) -> argparse.Namesp
     return base
 
 
+def _dataset_name(args: argparse.Namespace) -> str | None:
+    """Resolve the dataset name from --dataset or a dataset/export/<name>/... path."""
+    explicit = getattr(args, "dataset", None)
+    if explicit:
+        return sanitize_model_name(str(explicit))
+    data = getattr(args, "data", None)
+    if not data:
+        return None
+    parts = list(Path(str(data)).parts)
+    if "export" not in parts:
+        return None
+    index = parts.index("export") + 1
+    if index >= len(parts):
+        return None
+    candidate = Path(parts[index]).stem
+    if candidate in TASK_DIR_NAMES:
+        return None
+    return sanitize_model_name(candidate)
+
+
+def _training_layout(args: argparse.Namespace, defaults: dict):
+    """Return (dataset, train_project, val_project, run_name)."""
+    dataset = _dataset_name(args)
+    project = repo_path(pick_option(getattr(args, "project", None), defaults, "project") or "outputs/train")
+    val_project = repo_path(defaults.get("val_project") or "outputs/val")
+    if dataset:
+        return dataset, project / dataset, val_project / dataset, getattr(args, "name", None) or args.task
+    name = getattr(args, "name", None) or defaults.get("name") or args.task
+    return None, project, val_project, name
+
+
+def _crnn_weights_out(args: argparse.Namespace, defaults: dict) -> Path:
+    if getattr(args, "weights_out", None):
+        return repo_path(args.weights_out)
+    dataset = _dataset_name(args)
+    if dataset:
+        project = repo_path(defaults.get("project") or "outputs/train")
+        return project / dataset / "crnn" / "best.pt"
+    return repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
+
+
 def train_task(task: str, **overrides) -> Path:
     """Run one training job from config defaults; used by the training notebook."""
     return _train(_apply_options(_training_options(task), overrides))
@@ -125,16 +181,39 @@ def validate_task(task: str, **overrides):
     return _validate(_apply_options(_training_options(task), overrides))
 
 
+def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
+    options = _training_options(args.task)
+    for key in ("config", "data", "dataset", "model", "name", "weights_out",
+                "weights", "project"):
+        value = getattr(args, key, None)
+        if value is not None:
+            setattr(options, key, value)
+    return options
+
+
+def _add_dataset_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", default=str(DEFAULT_TRAIN_CONFIG), help="training config YAML")
+    parser.add_argument("--data", default=None,
+                        help="task dataset YAML, or CRNN root directory")
+    parser.add_argument("--dataset", default=None,
+                        help="dataset name used for outputs/train/<dataset>/<task>")
+
+
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("train", help="Train a YOLO / text / CRNN task from configs/train.yaml")
+    parser = sub.add_parser("train", help="Train a YOLO / text / router / CRNN task")
     parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
-    parser.set_defaults(func=lambda args: _train(_training_options(args.task)))
+    _add_dataset_options(parser)
+    parser.add_argument("--model", default=None, help="override the task's base model")
+    parser.add_argument("--weights-out", default=None, help="override the CRNN checkpoint path")
+    parser.set_defaults(func=lambda args: _train(_collect_cli_options(args)))
 
 
 def add_val_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("val", help="Validate a trained task against configs/train.yaml")
+    parser = sub.add_parser("val", help="Validate a trained task")
     parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
-    parser.set_defaults(func=lambda args: _validate(_training_options(args.task)))
+    _add_dataset_options(parser)
+    parser.add_argument("--weights", default=None, help="checkpoint override")
+    parser.set_defaults(func=lambda args: _validate(_collect_cli_options(args)))
 
 
 def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
@@ -144,6 +223,10 @@ def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
 
 
 def validate_training_dataset(path: Path, task: str) -> None:
+    if task == "classify":
+        if not path.is_dir():
+            raise FileNotFoundError(f"Classification dataset directory not found: {path}")
+        return
     if not path.exists():
         raise FileNotFoundError(f"Dataset YAML not found: {path}")
     config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -335,8 +418,7 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     batch = int(batch_option) if batch_option and int(batch_option) > 0 else 64
     lr = float(pick_option(args.lr, defaults, "lr") or 1e-3)
     weight_decay = float(pick_option(args.weight_decay, defaults, "weight_decay") or 1e-4)
-    weights_out = repo_path(require_option(
-        pick_option(args.weights_out, defaults, "weights_out"), "tasks.crnn.weights_out"))
+    weights_out = _crnn_weights_out(args, defaults)
 
     charset = _crnn_charset(root)
     char_to_index = {char: index + 1 for index, char in enumerate(charset)}
@@ -415,8 +497,15 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     from gauge.stages.scale import _crnn_net_class
 
     root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
-    weights = repo_path(require_option(
-        pick_option(args.weights, defaults, "weights_out"), "tasks.crnn.weights_out"))
+    if args.weights:
+        weights = repo_path(args.weights)
+    else:
+        dataset = _dataset_name(args)
+        if dataset:
+            project = repo_path(defaults.get("project") or "outputs/train")
+            weights = project / dataset / "crnn" / "best.pt"
+        else:
+            weights = repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
     device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
     input_height = int(pick_option(args.input_height, defaults, "input_height") or 32)
     input_width = int(pick_option(args.input_width, defaults, "input_width") or 128)
@@ -438,11 +527,75 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
             "decimal_recall": decimal_recall}
 
 
+def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
+    from gauge.stages.detect import YoloTrainer
+
+    data_root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
+    if not data_root.is_dir():
+        raise FileNotFoundError(f"Classification dataset directory not found: {data_root}")
+    model_name = model_source(require_option(args.model or defaults.get("model"), "tasks.<task>.model"))
+    device = pick_option(args.device, defaults, "device") or "cpu"
+    epochs = int(require_option(pick_option(args.epochs, defaults, "epochs"), "epochs"))
+    batch = int(require_option(pick_option(args.batch, defaults, "batch"), "batch"))
+    imgsz = int(require_option(pick_option(args.imgsz, defaults, "imgsz"), "imgsz"))
+    patience = int(require_option(pick_option(args.patience, defaults, "patience"), "patience"))
+    workers = int(require_option(pick_option(args.workers, defaults, "workers"), "workers"))
+    seed = int(require_option(pick_option(args.seed, defaults, "seed"), "seed"))
+    dataset, project, val_project, name = _training_layout(args, defaults)
+    trainer = YoloTrainer(model_name=model_name, device=device, task="classify")
+    trainer.train(
+        data_root,
+        epochs=epochs,
+        batch_size=batch,
+        imgsz=imgsz,
+        patience=patience,
+        project=project,
+        name=name,
+        workers=workers,
+        seed=seed,
+    )
+    best = project / name / "weights" / "best.pt"
+    trainer.validate(data_root, str(best), imgsz=imgsz, batch=batch,
+                     project=str(val_project), name=name)
+    print(f"classification checkpoint: {best}")
+    return best
+
+
+def _classify_validate(args: argparse.Namespace, defaults: dict):
+    from ultralytics import YOLO
+
+    data_root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
+    dataset, _train_project, val_project, name = _training_layout(args, defaults)
+    if args.weights is not None:
+        weights = repo_path(args.weights)
+    elif dataset:
+        weights = repo_path(defaults.get("project") or "outputs/train") / dataset / name / "weights" / "best.pt"
+    else:
+        weights = repo_path(require_option(defaults.get("weights_out"), "tasks.<task>.weights_out"))
+    if not weights.is_file():
+        raise FileNotFoundError(f"Weight file not found: {weights}")
+    model = YOLO(str(weights), task="classify")
+    metrics = model.val(
+        data=str(data_root),
+        imgsz=int(pick_option(args.imgsz, defaults, "imgsz") or 640),
+        batch=int(pick_option(args.batch, defaults, "batch") or 8),
+        device=pick_option(args.device, defaults, "device") or "cpu",
+        split=args.split,
+        project=str(val_project),
+        name=name,
+        plots=not args.no_plots,
+    )
+    print(metrics)
+    return metrics
+
+
 def _train(args: argparse.Namespace) -> Path:
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
     if args.task == "crnn":
         return _crnn_train(args, defaults)
+    if args.task in ("unit", "range"):
+        return _classify_train(args, defaults)
     from gauge.stages.detect import YoloTrainer
 
     data_yaml = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
@@ -454,8 +607,7 @@ def _train(args: argparse.Namespace) -> Path:
     patience = int(require_option(pick_option(args.patience, defaults, "patience"), "patience"))
     workers = int(require_option(pick_option(args.workers, defaults, "workers"), "workers"))
     seed = int(require_option(pick_option(args.seed, defaults, "seed"), "seed"))
-    project = repo_path(require_option(pick_option(args.project, defaults, "project"), "project"))
-    val_project = repo_path(require_option(defaults.get("val_project"), "val_project"))
+    dataset, project, val_project, name = _training_layout(args, defaults)
 
     expected_task = TRAINER_BY_TASK.get(args.task, args.task)
     trainer = YoloTrainer(model_name=model_name, device=device,
@@ -476,7 +628,6 @@ def _train(args: argparse.Namespace) -> Path:
     cos_lr = bool(defaults.get("cos_lr", False))
     amp_enabled = device != "xpu"
     plots_enabled = device != "xpu"
-    name = args.name or defaults.get("name") or f"{task}_{Path(model_name).stem}"
     cpu, dev, mem = hardware_summary(device)
     print("=" * 60)
     print(f"Hardware: CPU={cpu}, Device={dev}, Memory={mem}")
@@ -527,16 +678,21 @@ def _validate(args: argparse.Namespace):
     defaults = training_defaults(config, args.task)
     if args.task == "crnn":
         return _crnn_validate(args, defaults)
+    if args.task in ("unit", "range"):
+        return _classify_validate(args, defaults)
     from ultralytics import YOLO
 
     device = pick_option(args.device, defaults, "device") or "cpu"
     data = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
+    dataset, _train_project, _val_project, val_name = _training_layout(args, defaults)
     if args.weights is not None:
         weights = repo_path(args.weights)
+    elif dataset:
+        weights = repo_path(defaults.get("project") or "outputs/train") / dataset / val_name / "weights" / "best.pt"
     else:
         task_name = defaults.get("name")
         if not task_name:
-            raise SystemExit("task auto requires tasks.<task>.name in configs/train.yaml")
+            raise SystemExit("task requires tasks.<task>.name in configs/train.yaml")
         weights = repo_path(defaults.get("project") or "outputs/train") / task_name / "weights" / "best.pt"
     if not weights.exists():
         raise FileNotFoundError(f"Weight file not found: {weights}")
@@ -549,8 +705,8 @@ def _validate(args: argparse.Namespace):
     imgsz = int(pick_option(args.imgsz, defaults, "imgsz") or 640)
     batch_option = pick_option(args.batch, defaults, "batch")
     batch = int(batch_option) if batch_option and int(batch_option) > 0 else 8
-    project = repo_path(pick_option(args.project, defaults, "val_project") or "outputs/val")
-    name = args.name or defaults.get("name") or f"val_{weights.parent.parent.name}"
+    project = _val_project
+    name = val_name
     metrics = model.val(
         data=str(data),
         imgsz=imgsz,

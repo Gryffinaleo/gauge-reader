@@ -19,21 +19,27 @@ import yaml
 from gauge.config import Config
 from gauge.core.imageio import imread_unicode, imwrite_unicode
 from gauge.pipeline import GaugeReadingPipeline
-from gauge.render import render_dial_result, render_image_result
+from gauge.render import render_dial_result, render_image_result, render_reading_result
 
 STAGE_WEIGHT_KEYS = {
+    "router": "stages.router.weights",
     "detect": "stages.detect.weights",
     "obb": "stages.obb.weights",
     "pose": "stages.pose.weights",
     "text": "stages.scale.text_weights",
     "crnn": "stages.scale.weights",
+    "screen": "stages.digital.screen.weights",
+    "digital_crnn": "stages.digital.crnn.weights",
+    "thermo_pose": "stages.thermometer.thermo_pose.weights",
+    "range": "stages.thermometer.range.weights",
+    "unit": "stages.digital.unit.weights",
 }
 VARIANT_STAGES = {
     "obb": ("detect", "obb", "text", "crnn"),
     "pose": ("detect", "pose", "text", "crnn"),
 }
-READING_COLUMNS = ("file", "dial", "value", "unit", "rejected", "reason",
-                   "conf", "scale_source", "n_scale_marks", "score")
+READING_COLUMNS = ("file", "dial", "gauge_type", "branch", "value", "unit", "rejected",
+                   "reason", "conf", "scale_source", "n_scale_marks", "score")
 # Real-photo inference profile: looser S0 recall, merged text scales, radial CRNN
 # retries and geometry fallbacks. Synthetic evaluation keeps the config defaults.
 REAL_OVERRIDES = {
@@ -102,7 +108,7 @@ def check_export(export_dir: str | Path) -> dict[str, bool]:
     """Verify each dataset yaml exists and points at this machine's export directory."""
     root = Path(export_dir)
     status: dict[str, bool] = {}
-    for task in ("detect", "obb", "pose", "text"):
+    for task in ("detect", "obb", "pose", "text", "screen", "thermo_pose"):
         yaml_path = root / f"{task}.yaml"
         declared = None
         if yaml_path.is_file():
@@ -202,14 +208,13 @@ def pipeline_summary(pipeline: GaugeReadingPipeline) -> dict[str, Any]:
     return {
         "variant": pipeline.cfg.get("variant"),
         "device": pipeline.cfg.get("device"),
-        "detect": stages["detect"]["weights"],
+        "router": stages.get("router", {}).get("weights"),
+        "branches": sorted(getattr(pipeline, "branches", {})),
         "geometry": stages["geometry"]["method"],
         "pointer": stages["pointer"]["method"],
         "scale_source": stages["calibration"]["scale_source"],
         "text": stages["scale"]["text_weights"],
         "crnn": stages["scale"]["weights"],
-        "obb_model": getattr(pipeline.detector, "obb", None) is not None,
-        "pose_model": pipeline.pose_estimator is not None,
     }
 
 
@@ -355,7 +360,7 @@ def render_readings(image: np.ndarray, readings: list, *, crop_mode: bool = Fals
                     show_rejected: bool = True, highlight: Any = None,
                     highlight_label: str | None = None) -> np.ndarray:
     if crop_mode:
-        canvas = render_dial_result(image, readings[0]) if readings else image.copy()
+        canvas = render_reading_result(image, readings[0]) if readings else image.copy()
     else:
         canvas = render_image_result(image, readings, show_rejected=show_rejected)
     if highlight is not None:

@@ -16,20 +16,32 @@ from dataclasses import dataclass
 
 from gauge.synth.readout import format_display, mercury_scale_labels, scale_decimals
 
-ANALOG = "analog_dial"
-DIGITAL = "digital_display"
-MERCURY = "mercury_thermometer"
+from gauge.core.types import ANALOG, DIGITAL, GAUGE_TYPES, MERCURY
 
-GAUGE_TYPES = (ANALOG, DIGITAL, MERCURY)
-
-# channel -> (full-scale choices, weight)
+# channel -> (full-scale choices, weight).  Digital multimeters expose a much
+# wider unit vocabulary than the original V/mV pair, and the unit classifier is
+# only as good as the units that actually appear on the rendered screen.
 DIGITAL_CHANNELS: dict[str, tuple[tuple[float, ...], float]] = {
-    "V": ((2.0, 20.0, 200.0, 600.0), 0.34),
+    "kV": ((2.0, 20.0, 200.0), 0.04),
+    "V": ((2.0, 20.0, 200.0, 600.0), 0.16),
     "mV": ((200.0, 2000.0), 0.10),
-    "A": ((2.0, 10.0, 200.0), 0.10),
-    "\u00b0C": ((50.0, 100.0, 200.0), 0.28),
-    "\u00b0F": ((120.0, 220.0), 0.06),
-    "\u03a9": ((200.0, 2000.0, 20000.0), 0.12),
+    "\u03bcV": ((200.0, 2000.0), 0.06),
+    "A": ((2.0, 10.0, 200.0), 0.08),
+    "mA": ((2.0, 20.0, 200.0), 0.08),
+    "\u03bcA": ((2.0, 20.0, 200.0), 0.06),
+    "\u03a9": ((200.0, 2000.0, 20000.0), 0.08),
+    "m\u03a9": ((200.0, 2000.0, 20000.0), 0.05),
+    "\u03bc\u03a9": ((200.0, 2000.0, 20000.0), 0.04),
+    "H": ((2.0, 20.0, 200.0), 0.04),
+    "mH": ((2.0, 20.0, 200.0), 0.05),
+    "\u03bcH": ((2.0, 20.0, 200.0), 0.04),
+    "nH": ((2.0, 20.0, 200.0), 0.03),
+    "F": ((2.0, 20.0, 200.0), 0.03),
+    "mF": ((2.0, 20.0, 200.0), 0.05),
+    "\u03bcF": ((2.0, 20.0, 200.0), 0.05),
+    "nF": ((2.0, 20.0, 200.0), 0.03),
+    "\u00b0C": ((50.0, 100.0, 200.0), 0.12),
+    "\u00b0F": ((120.0, 220.0), 0.04),
 }
 
 MERCURY_RANGES: tuple[tuple[float, float], ...] = (

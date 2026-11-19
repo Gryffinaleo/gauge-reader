@@ -40,6 +40,7 @@ class AssetDigitalInstance:
         screen_quad,
         cells: list,
         bounds,
+        unit_text=None,
     ):
         self.idx = idx
         self.empty = empty
@@ -47,7 +48,7 @@ class AssetDigitalInstance:
         self.spec = spec
         self.roll = roll
         self.unit = spec.unit
-        self.unit_text = None
+        self.unit_text = unit_text
         self.screen_quad = screen_quad
         self.cells = cells
         self.char_z = screen_quad[0][2] + SCREEN_MARGIN_Z
@@ -114,6 +115,7 @@ def create_asset_digital(
     spec,
     rng,
     screen_px,
+    unit_font=None,
 ) -> AssetDigitalInstance:
     empty = _slot(idx, xy, roll_deg)
     objects = instantiate(template, idx, empty)
@@ -125,8 +127,41 @@ def create_asset_digital(
     material = _screen_material(spec, idx, image)
     plane = _screen_plane(idx, quad, material, empty)
     objects.append(plane)
+
+    # The purchased body has no editable unit print.  Add one inside the screen
+    # so the unit classifier learns from pixels, not from annotation metadata.
+    font = unit_font
+    if font is None:
+        font = bpy.data.fonts.get("Bfont Regular")
+    lcd = spec.mode != "led"
+    ink_color = (0.02, 0.02, 0.025, 1.0) if lcd else (0.95, 0.95, 0.95, 1.0)
+    ink = meshkit.principled_material(
+        f"{GEN_PREFIX}asset_unit_ink{idx}",
+        color=ink_color,
+        roughness=0.65,
+    )
+    # Put the unit inside the lower-right corner of the screen.  The body's
+    # button strip is directly below the glass, so a label below the screen is
+    # usually occluded.
+    max_x = max(float(point[0]) for point in quad)
+    min_y = min(float(point[1]) for point in quad)
+    unit_x = max_x - 0.12
+    unit_y = min_y + 0.050
+    unit_z = max(float(point[2]) for point in quad) + 0.004
+    unit_text = meshkit.add_text(
+        f"{GEN_PREFIX}asset_unit{idx}",
+        spec.unit,
+        0.075,
+        (unit_x, unit_y, unit_z),
+        font,
+        ink,
+        empty,
+        align_x="RIGHT",
+    )
+    objects.append(unit_text)
     return AssetDigitalInstance(
-        idx, empty, objects, spec, roll_deg, quad, cells, template.meta["bounds"]
+        idx, empty, objects, spec, roll_deg, quad, cells, template.meta["bounds"],
+        unit_text=unit_text,
     )
 
 

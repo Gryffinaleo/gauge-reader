@@ -38,9 +38,9 @@ Usage: bash build_dataset.sh [options]
   --count N          number of scenes to render (default: config 'count')
   --start N          first seed (default: config 'start_seed')
   --out DIR          output override (default: per-mode path from config,
-                     e.g. dataset/synth/gauge)
+                     e.g. dataset/synth-gauge)
   --variant NAME     main (default) or decimal
-  --mode NAME        gauge (pressure only), digital, thermometer or multi (all three);
+  --mode NAME        gauge (pressure only), digital, thermometer or multi (random 1-3 types);
                      omit to keep the legacy synthetic pipeline
   --device DEVICE    Cycles device: auto (default), cpu, cuda or optix
   --config FILE      generation config (default: configs/synth.json, or
@@ -58,7 +58,7 @@ Environment: SYNTH_IMAGE, SYNTH_ENGINE, SYNTH_BLENDER, REPO_WIN, PYTHON.
 
 Only images, annotations, manifest, progress, stats, render.log and the validation
 report are written under the output directory; images are gitignored. Each mode
-defaults to its own subdirectory (dataset/synth/<mode>), so different modes can
+defaults to its own directory (dataset/synth-<mode>), so different modes can
 coexist; rerunning the same command resumes from existing complete scenes.
 EOF
 }
@@ -136,6 +136,11 @@ find_python() {
   if [[ -n "${CONDA_PREFIX:-}" ]]; then
     candidates=("$CONDA_PREFIX/python.exe" "$CONDA_PREFIX/python" "${candidates[@]}")
   fi
+  for env in "$HOME"/miniconda3/envs/* "$HOME"/anaconda3/envs/* /d/miniconda3/envs/*; do
+    if [[ -x "$env/python.exe" ]]; then
+      candidates+=("$env/python.exe")
+    fi
+  done
   candidates+=("/c/Users/WilliamWu/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe")
   for candidate in "${candidates[@]}"; do
     if [[ "$candidate" == /* ]]; then
@@ -229,7 +234,9 @@ else
       ;;
   esac
 fi
-[[ "$ENGINE" == "blender" ]] && CONTAINER_MODE=0
+if [[ "$ENGINE" == "blender" ]]; then
+  CONTAINER_MODE=0
+fi
 
 PY="$(find_python)"
 log "host python: $PY"
@@ -237,8 +244,16 @@ log "host python: $PY"
 # Resolve the host path mounted at /work. WSLc needs the Windows form (E:\...);
 # Docker Desktop accepts it too, and Linux/macOS use $PWD.
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*) MOUNT="${REPO_WIN:-$(pwd -W)}" ;;
-  *)                    MOUNT="${REPO_WIN:-$REPO}" ;;
+  MINGW*|MSYS*|CYGWIN*)
+    if [[ -n "${REPO_WIN:-}" ]]; then
+      MOUNT="$REPO_WIN"
+    elif command -v cygpath >/dev/null 2>&1; then
+      MOUNT="$(cygpath -w "$REPO")"
+    else
+      MOUNT="$REPO"
+    fi
+    ;;
+  *) MOUNT="${REPO_WIN:-$REPO}" ;;
 esac
 
 to_work() {
@@ -291,7 +306,7 @@ PY
 )"
 fi
 if [[ -z "$OUT" && -n "$MODE" ]]; then
-  OUT="dataset/synth/$MODE"
+  OUT="dataset/synth-$MODE"
 fi
 OUT="${OUT:-dataset/synth}"
 

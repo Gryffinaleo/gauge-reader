@@ -18,7 +18,7 @@ from gauge.core.imageio import imread_unicode
 from gauge.core.types import ObbBox
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SYNTH = _REPO_ROOT / "dataset" / "synth"
+DEFAULT_SYNTH = _REPO_ROOT / "dataset" / "synth-multi"
 DEFAULT_REAL_FULL = _REPO_ROOT / "references" / "realcam-data" / "full"
 DEFAULT_REAL_CROPS = _REPO_ROOT / "references" / "realcam-data" / "crops"
 
@@ -26,6 +26,9 @@ DEFAULT_REAL_CROPS = _REPO_ROOT / "references" / "realcam-data" / "crops"
 def add_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("evaluate", help="Evaluate S0..S4 on synthetic and real stage data")
     parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
+    parser.add_argument("--dataset", default=str(DEFAULT_SYNTH), help="synthetic dataset root")
+    parser.add_argument("--type", default=None,
+                        choices=("analog_dial", "digital_display", "mercury_thermometer"))
     parser.add_argument("--report", default="outputs/eval/report.json", help="JSON report output")
     parser.set_defaults(func=run_evaluation)
 
@@ -98,16 +101,17 @@ def _reason_bucket(reason: str) -> str:
 
 
 def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None, *,
-                   collect_errors: bool = False, collect_records: bool = False) -> dict:
+                   collect_errors: bool = False, collect_records: bool = False,
+                   gauge_type: str | None = None) -> dict:
     annotations = sorted((dataset / "annotations").glob("*.json"))
     annotations = [path for path in annotations
                    if json.loads(path.read_text(encoding="utf-8")).get("split") == split]
     if limit:
         annotations = annotations[:limit]
     result = {
-        "split": split, "images": 0, "gauges": 0, "detections": 0,
+        "split": split, "type": gauge_type, "images": 0, "gauges": 0, "detections": 0,
         "matched": 0, "accepted": 0, "within_1pct": 0, "errors_fs_pct": [],
-        "reasons": Counter(), "seconds": 0.0,
+        "reasons": Counter(), "by_type": {}, "seconds": 0.0,
     }
     records: list[dict] = []
     started = time.perf_counter()
@@ -123,35 +127,53 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
             result["reasons"]["exception"] += 1
             continue
         result["detections"] += len(readings)
-        predictions = [reading.detection.bbox for reading in readings if reading.detection is not None]
+        predictions = [reading for reading in readings if reading.detection is not None]
         for gauge in record.get("gauges") or []:
+            kind = gauge.get("gauge_type", "analog_dial")
+            if gauge_type and kind != gauge_type:
+                continue
+            gt_value = gauge.get("reading", gauge.get("value"))
+            if gt_value is None:
+                continue
             result["gauges"] += 1
+            bucket = result["by_type"].setdefault(
+                kind, {"gauges": 0, "matched": 0, "accepted": 0, "errors": []}
+            )
+            bucket["gauges"] += 1
             x, y, w, h = gauge["bbox_2d"]
             gt_box = np.array([x, y, x + w, y + h])
             pred_index = None
             best_iou = 0.5
-            for index, box in enumerate(predictions):
-                score = _iou(box, gt_box)
+            for index, reading in enumerate(predictions):
+                if reading.gauge_type and reading.gauge_type != kind:
+                    continue
+                score = _iou(reading.detection.bbox, gt_box)
                 if score >= best_iou:
                     pred_index, best_iou = index, score
-            entry = {"file": record["file_name"], "gt": float(gauge["reading"]),
+            entry = {"file": record["file_name"], "type": kind, "gt": float(gt_value),
                      "value": None, "fs_err_pct": None, "rejected": True, "reason": "missed detection"}
             if pred_index is None:
                 records.append(entry)
                 continue
             result["matched"] += 1
-            reading = readings[pred_index]
+            bucket["matched"] += 1
+            reading = predictions[pred_index]
             if reading.rejected or reading.value is None:
                 entry["reason"] = reading.reason
                 result["reasons"][_reason_bucket(reading.reason)] += 1
                 records.append(entry)
                 continue
             result["accepted"] += 1
-            span = float(gauge["range"]["max"] - gauge["range"]["min"])
-            error = abs(float(reading.value) - float(gauge["reading"])) / max(span, 1e-9) * 100.0
+            bucket["accepted"] += 1
+            value_range = gauge.get("range") or {}
+            span = float(value_range["max"] - value_range["min"]) if "max" in value_range else 0.0
+            difference = abs(float(reading.value) - float(gt_value))
+            error = difference / max(span, 1e-9) * 100.0 if span > 0 else difference
             result["errors_fs_pct"].append(error)
+            bucket["errors"].append(error)
             result["within_1pct"] += int(error <= 1.0)
-            entry.update(value=float(reading.value), fs_err_pct=round(error, 4), rejected=False, reason="")
+            entry.update(value=float(reading.value), fs_err_pct=round(error, 4),
+                         rejected=False, reason="")
             records.append(entry)
     result["seconds"] = round(time.perf_counter() - started, 2)
     result["reasons"] = dict(result["reasons"])
@@ -159,6 +181,9 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
     result["mae_fs_pct"] = round(float(np.mean(errors)), 4) if errors else None
     result["accept_rate"] = round(result["accepted"] / max(1, result["matched"]), 4)
     result["within_1pct_rate"] = round(result["within_1pct"] / max(1, result["accepted"]), 4)
+    for bucket in result["by_type"].values():
+        values = bucket.pop("errors")
+        bucket["mae"] = round(float(np.mean(values)), 4) if values else None
     if collect_errors:
         result["errors_fs_pct"] = [round(error, 4) for error in errors]
     if collect_records:
@@ -181,7 +206,8 @@ def _eval_real_full(pipeline, dataset: Path, limit: int | None = None) -> dict:
             continue
         height, width = image.shape[:2]
         gts = _load_detect_labels(labels_dir / f"{image_path.stem}.txt", width, height)
-        detections = pipeline.detector.detect(image)
+        detector = getattr(pipeline, "router", None) or getattr(pipeline, "detector", None)
+        detections = detector.detect(image) if detector is not None else []
         result["images"] += 1
         result["gt"] += len(gts)
         result["predictions"] += len(detections)
@@ -237,7 +263,14 @@ def _eval_real_crops(pipeline, cfg, dataset: Path, limit: int | None = None) -> 
         result["images"] += 1
         result["gt"] += len(gts)
         try:
-            predictions = pipeline.detector.run_obb(crop)
+            if hasattr(pipeline, "models"):
+                predictions = pipeline.models.obb(
+                    cfg.get("stages.obb.weights"),
+                    conf=cfg.get("stages.obb.conf", 0.25),
+                    imgsz=cfg.get("stages.obb.imgsz", 1280),
+                ).predict(crop)
+            else:
+                predictions = pipeline.detector.run_obb(crop)
         except Exception:
             predictions = []
             result["reasons"]["exception"] += 1
@@ -316,9 +349,10 @@ def run_evaluation(args: argparse.Namespace) -> None:
         "real_full": None,
         "real_crops": None,
     }
-    report["synth"] = evaluate_synth(pipeline, DEFAULT_SYNTH, "val")
+    dataset = Path(args.dataset)
+    report["synth"] = evaluate_synth(pipeline, dataset, "val", gauge_type=args.type)
     print(f"[synth] {json.dumps(report['synth'], ensure_ascii=False)}")
-    report["synth_ood"] = evaluate_synth(pipeline, DEFAULT_SYNTH, "ood")
+    report["synth_ood"] = evaluate_synth(pipeline, dataset, "ood", gauge_type=args.type)
     print(f"[synth_ood] {json.dumps(report['synth_ood'], ensure_ascii=False)}")
     if DEFAULT_REAL_FULL.is_dir():
         report["real_full"] = _eval_real_full(pipeline, DEFAULT_REAL_FULL)

@@ -49,10 +49,21 @@ def _apply_profile(cfg: Config, profile: str) -> Config:
     overrides = dict(REAL_OVERRIDES)
     if profile == "real-aggressive":
         overrides.update(AGGRESSIVE_DETECT_OVERRIDES)
+        overrides["stages.router.conf"] = 0.20
+        overrides["stages.router.imgsz"] = 1536
     return apply_overrides(cfg, overrides)
 
 
 def _stage_bucket(trace: dict) -> str:
+    branch = trace.get("branch")
+    if branch == "digital":
+        if trace.get("display_text") is None:
+            return "S1_screen"
+        return "S2_digital_crnn"
+    if branch == "thermometer":
+        if trace.get("column_fraction") is None:
+            return "S1_thermo_pose"
+        return "S2_range"
     if trace.get("geometry") is None:
         return "S1_geometry"
     if trace.get("pointer") is None:
@@ -60,7 +71,6 @@ def _stage_bucket(trace: dict) -> str:
     scale = trace.get("scale") or {}
     if not scale.get("marks"):
         return "S3_scale_marks"
-    calibration = trace.get("calibration") or {}
     return "S4_calibration"
 
 

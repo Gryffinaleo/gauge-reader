@@ -21,6 +21,9 @@ def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
     parser.add_argument("--crop-mode", action="store_true",
                         help="inputs are already cropped dial images; skip S0 detection")
+    parser.add_argument("--gauge-type", default=None,
+                        choices=("analog_dial", "digital_display", "mercury_thermometer"),
+                        help="override type in crop mode; otherwise the router decides")
     parser.set_defaults(func=run_inference)
 
 
@@ -39,7 +42,10 @@ def reading_row(name: str, idx: int, reading) -> dict:
         "unit": reading.unit,
         "rejected": reading.rejected,
         "reason": reading.reason,
-        "conf": None if reading.detection is None else round(reading.detection.conf, 4),
+        "conf": None if reading.detection is None or reading.detection.conf is None
+                else round(reading.detection.conf, 4),
+        "gauge_type": reading.gauge_type,
+        "branch": reading.branch,
         "pointer_angle_deg": None if reading.pointer is None else round(reading.pointer.angle_deg, 2),
         "scale_source": None if reading.calibration is None else reading.calibration.source,
         "n_scale_marks": len([mark for mark in reading.scale_marks if mark.value is not None]),
@@ -68,7 +74,10 @@ def run_inference(args: argparse.Namespace) -> None:
             print(f"warning: Failed to read {img_path}, skipping")
             continue
         t_img = time.perf_counter()
-        readings = [pipeline.read_crop(image)] if args.crop_mode else pipeline.read_image(image)
+        readings = (
+            [pipeline.read_crop(image, gauge_type=args.gauge_type)]
+            if args.crop_mode else pipeline.read_image(image)
+        )
         if i % 10 == 0 or i == len(images) - 1:
             print(f"[{i + 1}/{len(images)}] {img_path.name} {time.perf_counter() - t_img:.2f}s", flush=True)
         for idx, reading in enumerate(readings):
@@ -76,6 +85,8 @@ def run_inference(args: argparse.Namespace) -> None:
             details.append({
                 "file": img_path.name,
                 "dial": idx,
+                "gauge_type": reading.gauge_type,
+                "branch": reading.branch,
                 "bbox": None if reading.detection is None else reading.detection.bbox.tolist(),
                 "geometry": None if reading.geometry is None else {
                     "center": list(reading.geometry.center),
@@ -89,6 +100,10 @@ def run_inference(args: argparse.Namespace) -> None:
                     "conf": reading.pointer.conf,
                 },
                 "unit": reading.unit,
+                "display_text": reading.display_text,
+                "display_conf": reading.display_conf,
+                "column_top": reading.column_top,
+                "column_fraction": reading.column_fraction,
                 "scale_source": reading.calibration.source if reading.calibration is not None else None,
                 "scale_marks": [
                     {"angle_deg": mark.angle_deg, "value": mark.value, "text": mark.text,

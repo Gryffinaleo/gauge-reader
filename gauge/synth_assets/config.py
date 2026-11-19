@@ -47,7 +47,9 @@ def load_config(
     selected_mode = _resolve_mode(mode, overlay)
     cfg["mode"] = selected_mode
     cfg["types"] = dict(MODE_TYPE_COUNTS[selected_mode])
-    cfg["require_all_types"] = selected_mode == "multi"
+    # ``multi`` now samples any non-empty subset of one to three types, so it
+    # must not require every type in each scene.
+    cfg["require_all_types"] = False
     cfg["asset_library"] = str(resolve(cfg["asset_library"]))
     cfg["count"] = int(count) if count is not None else int(cfg["count"])
     cfg["start_seed"] = int(start) if start is not None else int(cfg["start_seed"])
@@ -79,6 +81,8 @@ def _validate_mode_config(cfg: dict) -> None:
         _validate_gauge_mode(cfg)
     if mode in ("digital", "thermometer"):
         _validate_single_layout(cfg, mode)
+    if mode == "multi":
+        _validate_multi_weights(cfg)
     if mode_requires_assets(mode):
         _validate_asset_config(cfg, mode)
     screen_px = cfg.get("screen_px") or []
@@ -86,6 +90,15 @@ def _validate_mode_config(cfg: dict) -> None:
         len(screen_px) != 2 or min(int(value) for value in screen_px) < 64
     ):
         raise ValueError("screen_px must contain two integers >= 64")
+    if mode in ("digital", "multi"):
+        from gauge.synth.gauge_types import DIGITAL_CHANNELS
+
+        allowed = cfg.get("digital", {}).get("allowed_units") or []
+        if not allowed:
+            raise ValueError("digital.allowed_units must not be empty")
+        unknown = [unit for unit in allowed if unit not in DIGITAL_CHANNELS]
+        if unknown:
+            raise ValueError(f"digital.allowed_units contains unsupported units: {unknown}")
     for kind in expected_types(mode):
         if kind not in cfg["source_mix"]:
             raise ValueError(f"source_mix.{kind} is required for mode {mode!r}")
@@ -113,6 +126,21 @@ def _validate_single_layout(cfg: dict, mode: str) -> None:
     for field in ("xy", "roll", "jitter"):
         if field not in slots:
             raise ValueError(f"mode_layouts.{mode}.{field} is required")
+
+
+def _validate_multi_weights(cfg: dict) -> None:
+    weights = cfg.get("multi_n_gauges") or {}
+    if not weights:
+        raise ValueError("multi_n_gauges is required for mode 'multi'")
+    unknown = {int(key) for key in weights} - {1, 2, 3}
+    if unknown:
+        raise ValueError(f"multi_n_gauges contains unsupported counts: {sorted(unknown)}")
+    if min(float(value) for value in weights.values()) < 0.0:
+        raise ValueError("multi_n_gauges weights must be non-negative")
+    if sum(float(value) for value in weights.values()) <= 0.0:
+        raise ValueError("multi_n_gauges weights must sum to a positive value")
+    if not cfg.get("layouts"):
+        raise ValueError("layouts is required for mode 'multi'")
 
 
 def _validate_asset_config(cfg: dict, mode: str) -> None:

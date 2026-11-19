@@ -1,0 +1,140 @@
+"""Digital-display branch: screen rectification, CRNN digits and unit classifier."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+import numpy as np
+
+from algorithm.base import BranchContext
+from gauge.core.types import DIGITAL, DialDetection, DialReading
+from tools.net.vision import quad_is_valid, warp_quad
+
+_NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
+def _elapsed_ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000.0, 2)
+
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _path(ctx: BranchContext, value) -> Path:
+    path = Path(str(value))
+    return path if path.is_absolute() else _REPO_ROOT / path
+
+
+def _load_classes(path) -> dict:
+    if not path:
+        return {}
+    target = Path(str(path))
+    if not target.is_absolute():
+        target = _REPO_ROOT / target
+    if not target.is_file():
+        return {}
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    return payload.get("classes") or payload
+
+
+class DigitalReader:
+    gauge_type = DIGITAL
+    branch = "digital"
+
+    def read(self, crop: np.ndarray, detection: DialDetection, ctx: BranchContext,
+             trace: dict | None = None) -> DialReading:
+        reading = DialReading(gauge_type=DIGITAL, branch=self.branch)
+        timings: dict = {}
+        screen_weights = ctx.cfg.get("stages.digital.screen.weights")
+        if not screen_weights or not _path(ctx, screen_weights).is_file():
+            reading.rejected = True
+            reading.reason = "digital screen model missing"
+            self._trace(trace, reading, timings)
+            return reading
+        t0 = time.perf_counter()
+        points, _boxes, _conf = ctx.models.pose(
+            screen_weights,
+            conf=ctx.cfg.get("stages.digital.screen.conf", 0.25),
+            imgsz=ctx.cfg.get("stages.digital.screen.imgsz", 1280),
+        ).predict(crop)
+        timings["screen_ms"] = _elapsed_ms(t0)
+        if points is None or len(points) < 4:
+            reading.rejected = True
+            reading.reason = "digital screen keypoints missing"
+            self._trace(trace, reading, timings)
+            return reading
+        quad = points[:4]
+        if not quad_is_valid(quad):
+            reading.rejected = True
+            reading.reason = "digital screen quad invalid"
+            self._trace(trace, reading, timings)
+            return reading
+
+        crnn_weights = ctx.cfg.get("stages.digital.crnn.weights")
+        if not crnn_weights or not _path(ctx, crnn_weights).is_file():
+            reading.rejected = True
+            reading.reason = "digital CRNN model missing"
+            self._trace(trace, reading, timings)
+            return reading
+        height = int(ctx.cfg.get("stages.digital.crnn.input_height", 32))
+        width = int(ctx.cfg.get("stages.digital.crnn.input_width", 128))
+        strip = warp_quad(crop, quad, width=width, height=height)
+        if strip is None:
+            reading.rejected = True
+            reading.reason = "digital screen warp failed"
+            self._trace(trace, reading, timings)
+            return reading
+        t0 = time.perf_counter()
+        results = ctx.models.crnn(
+            crnn_weights, input_height=height, input_width=width
+        ).recognize([strip])
+        timings["crnn_ms"] = _elapsed_ms(t0)
+        text, conf = results[0] if results else ("", 0.0)
+        normalized = text.replace(" ", "")
+        reading.display_text = normalized
+        reading.display_conf = float(conf)
+        if not _NUM_RE.match(normalized):
+            reading.rejected = True
+            reading.reason = "digital OCR not numeric"
+            self._trace(trace, reading, timings)
+            return reading
+        if conf < float(ctx.cfg.get("stages.digital.crnn.min_conf", 0.0)):
+            reading.rejected = True
+            reading.reason = "digital OCR confidence too low"
+            self._trace(trace, reading, timings)
+            return reading
+        reading.value = float(normalized)
+
+        unit_weights = ctx.cfg.get("stages.digital.unit.weights")
+        if unit_weights and _path(ctx, unit_weights).is_file():
+            t0 = time.perf_counter()
+            slug, unit_conf = ctx.models.classifier(unit_weights).predict(crop)
+            timings["unit_ms"] = _elapsed_ms(t0)
+            classes = _load_classes(ctx.cfg.get("stages.digital.unit.classes"))
+            entry = classes.get(slug) if slug else None
+            if isinstance(entry, dict):
+                reading.unit = entry.get("unit")
+            elif entry:
+                reading.unit = str(entry)
+            reading.route_conf = float(unit_conf)
+        elif ctx.cfg.get("stages.digital.unit.required", False):
+            reading.rejected = True
+            reading.reason = "digital unit model missing"
+            self._trace(trace, reading, timings)
+            return reading
+        self._trace(trace, reading, timings)
+        return reading
+
+    @staticmethod
+    def _trace(trace, reading, timings):
+        if trace is None:
+            return
+        trace["timings"] = timings
+        trace["display_text"] = reading.display_text
+        trace["display_conf"] = reading.display_conf
+        trace["rejected"] = bool(reading.rejected)
+        trace["reason"] = reading.reason
+        trace["value"] = reading.value
+        trace["unit"] = reading.unit

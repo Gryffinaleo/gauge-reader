@@ -13,9 +13,12 @@ seven-segment digits, liquid-column height).
 | `mercury_thermometer` | `gauges/mercury.py` or a purchased body via `gauge.synth_assets` | `tube_axis`, `column_top`, printed scale |
 
 The purchased-asset generator supports four modes: `gauge`, `digital`,
-`thermometer` and `multi`. Its assets live in `dataset/blender_project`; each
-mode writes to `dataset/synth/<mode>`. Rerunning a command skips scenes whose
-image and annotation already exist, so interrupted batches resume safely.
+`thermometer` and `multi`. `multi` samples one to three distinct types at random
+and assigns them to random layout slots; it is not required to contain all three.
+Its assets live in `dataset/blender_project`; each mode writes to
+`dataset/synth-<mode>` (for example `dataset/synth-multi`).
+Rerunning a command skips scenes whose image and annotation already exist, so
+interrupted batches resume safely.
 
 ## Supported entry point
 
@@ -31,7 +34,7 @@ See the repository README for Docker/WSLc setup.
 
 - Generation only; inference code must not import this package.
 - `bpy` may appear only inside this package; `import gauge.synth` stays light.
-- Data crosses the boundary only as files (`dataset/synth`).
+- Data crosses the boundary only as files (`dataset/synth-<mode>`).
 
 ## Modules
 
@@ -57,8 +60,8 @@ See the repository README for Docker/WSLc setup.
 ## Validation
 
 ```bash
-python gauge/synth/validate.py --dataset dataset/synth
+python gauge/synth/validate.py --dataset dataset/synth-multi
 ```
 
-Exit code is 0 only when every annotation passes; the report is written to
-`dataset/synth/validation_report.json`.
+Exit code is 0 only when every annotation passes; the report is written under
+the selected dataset directory.

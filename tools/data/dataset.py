@@ -28,8 +28,9 @@ KEYPOINT_ORDER = (
     "dial_top",
     "dial_right",
 )
-YOLO_TASKS = ("detect", "pose", "obb", "text", "router")
-ROUTER_NAMES = ["analog_dial", "digital_display", "mercury_thermometer"]
+from gauge.core.types import ROUTER_NAMES
+
+YOLO_TASKS = ("detect", "pose", "obb", "text", "router", "screen", "thermo_pose")
 ROUTER_CLASS = {name: index for index, name in enumerate(ROUTER_NAMES)}
 TASK_NAMES = {
     "detect": ["gauge"],
@@ -37,8 +38,16 @@ TASK_NAMES = {
     "obb": OBB_NAMES,
     "text": ["text"],
     "router": ROUTER_NAMES,
+    "screen": ["display"],
+    "thermo_pose": ["thermometer"],
+}
+KPT_SHAPES = {
+    "pose": ([7, 3], [0, 1, 2, 3, 4, 5, 6]),
+    "screen": ([4, 3], [0, 1, 2, 3]),
+    "thermo_pose": ([3, 3], [0, 1, 2]),
 }
 EXPORT_FORMATS = YOLO_TASKS + ("crnn",)
+CLS_TASKS = ("unit", "range")
 EXPORT_ROOT = Path("dataset/export")
 CRNN_CHARSET = "0123456789.-MPakbr"
 NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -50,6 +59,8 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     prepare_parser.set_defaults(func=run_prepare)
 
     add_export_labels_parser(sub)
+    add_merge_router_parser(sub)
+    add_export_classify_parser(sub)
 
 
 def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
@@ -58,12 +69,43 @@ def add_export_labels_parser(sub: argparse._SubParsersAction) -> None:
     )
     export_parser.add_argument("--source", default="dataset/synth", help="generated dataset directory")
     export_parser.add_argument(
+        "--out",
+        default=str(EXPORT_ROOT),
+        help="export root; use dataset/export/<dataset> for a single mode",
+    )
+    export_parser.add_argument(
         "--negative-dirs",
         nargs="*",
         default=None,
         help="extra dataset roots added as empty-label detect negatives",
     )
     export_parser.set_defaults(func=run_export_labels)
+
+
+def add_merge_router_parser(sub: argparse._SubParsersAction) -> None:
+    parser = sub.add_parser(
+        "merge-router", help="Merge per-dataset router labels into one training set"
+    )
+    parser.add_argument(
+        "--source",
+        action="append",
+        default=None,
+        help="router dataset directory; repeat for gauge/digital/thermometer/multi",
+    )
+    parser.add_argument("--out", default="dataset/export/router-all", help="merged output root")
+    parser.add_argument("--overwrite", action="store_true", help="replace a non-empty output")
+    parser.set_defaults(func=run_merge_router)
+
+
+def add_export_classify_parser(sub: argparse._SubParsersAction) -> None:
+    parser = sub.add_parser(
+        "export-classify", help="Export unit/range crop classification datasets"
+    )
+    parser.add_argument("--task", required=True, choices=CLS_TASKS)
+    parser.add_argument("--source", required=True, help="generated dataset root")
+    parser.add_argument("--out", required=True, help="classification output root")
+    parser.add_argument("--margin", type=float, default=0.6, help="bbox margin ratio")
+    parser.set_defaults(func=run_export_classify)
 
 
 def _rectangle_to_yolo(points, img_w: int, img_h: int) -> str:
@@ -198,6 +240,48 @@ def _router_labels(annotation: dict) -> list[str]:
         line = _detect_line(x, y, w, h, img_w, img_h, cls)
         if line:
             lines.append(line)
+    return lines
+
+
+def _screen_pose_labels(annotation: dict) -> list[str]:
+    """Four screen corners for the digital display (full-frame pose)."""
+    img_w, img_h = annotation["width"], annotation["height"]
+    lines = []
+    for gauge in annotation["gauges"]:
+        if gauge.get("gauge_type") != "digital_display":
+            continue
+        quad = gauge.get("display_quad") or []
+        if len(quad) != 4:
+            continue
+        x, y, w, h = gauge["bbox_2d"]
+        head = _detect_line(x, y, w, h, img_w, img_h)
+        if head is None:
+            continue
+        parts = [head]
+        for px, py in quad:
+            parts.append(f"{_clamp(float(px) / img_w):.6f} {_clamp(float(py) / img_h):.6f} 1")
+        lines.append(" ".join(parts))
+    return lines
+
+
+def _thermo_pose_labels(annotation: dict) -> list[str]:
+    """Column top plus the two printed-scale endpoints (full-frame pose)."""
+    img_w, img_h = annotation["width"], annotation["height"]
+    lines = []
+    for gauge in annotation["gauges"]:
+        if gauge.get("gauge_type") != "mercury_thermometer":
+            continue
+        points = [gauge.get("column_top"), gauge.get("scale_min_pt"), gauge.get("scale_max_pt")]
+        if any(not point for point in points):
+            continue
+        x, y, w, h = gauge["bbox_2d"]
+        head = _detect_line(x, y, w, h, img_w, img_h)
+        if head is None:
+            continue
+        parts = [head]
+        for px, py in points:
+            parts.append(f"{_clamp(float(px) / img_w):.6f} {_clamp(float(py) / img_h):.6f} 1")
+        lines.append(" ".join(parts))
     return lines
 
 
@@ -353,6 +437,8 @@ LABEL_BUILDERS = {
     "obb": _obb_labels,
     "text": _text_labels,
     "router": _router_labels,
+    "screen": _screen_pose_labels,
+    "thermo_pose": _thermo_pose_labels,
 }
 
 
@@ -382,14 +468,22 @@ def _load_scenes(source: Path, limit: int | None) -> list[dict]:
     return scenes
 
 
-def _write_data_yaml(path: Path, task_dir: Path, names: list[str], pose: bool) -> None:
+def _write_data_yaml(
+    path: Path,
+    task_dir: Path,
+    names: list[str],
+    kpt_shape: list[int] | None = None,
+    flip_idx: list[int] | None = None,
+) -> None:
     lines = [
         f"path: {task_dir.resolve().as_posix()}",
         "train: images/train",
         "val: images/val",
     ]
-    if pose:
-        lines += ["kpt_shape: [7, 3]", "flip_idx: [0, 1, 2, 3, 4, 5, 6]"]
+    if kpt_shape:
+        lines.append(f"kpt_shape: {kpt_shape}")
+        if flip_idx:
+            lines.append(f"flip_idx: {flip_idx}")
     lines.append("names:")
     lines += [f"  {index}: {name}" for index, name in enumerate(names)]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -455,7 +549,11 @@ def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
         counts[split] += 1
         objects += len(lines)
         bar.set_postfix(objects=objects)
-    _write_data_yaml(out_root / f"{task}.yaml", task_dir, TASK_NAMES[task], pose=task == "pose")
+    kpt_shape, flip_idx = KPT_SHAPES.get(task, (None, None))
+    _write_data_yaml(
+        out_root / f"{task}.yaml", task_dir, TASK_NAMES[task],
+        kpt_shape=kpt_shape, flip_idx=flip_idx,
+    )
     if task == "detect" and negative_dirs:
         for source in negative_dirs:
             source = Path(source)
@@ -485,9 +583,18 @@ def _export_yolo(scenes: list[dict], out_root: Path, task: str, *,
 
 
 def _crnn_samples(annotation: dict) -> list[tuple[list[float], str]]:
-    """Return (bbox, text) pairs for every value and unit label on a dial."""
+    """Return (bbox, text) for analog labels, digital screens and units."""
     samples = []
     for gauge in annotation.get("gauges") or []:
+        kind = gauge.get("gauge_type", "analog_dial")
+        if kind == "digital_display":
+            text = str(gauge.get("display_text", "")).replace(" ", "")
+            quad = gauge.get("display_quad") or []
+            if NUMERIC_RE.match(text) and len(quad) == 4:
+                xs = [float(point[0]) for point in quad]
+                ys = [float(point[1]) for point in quad]
+                samples.append(([min(xs), min(ys), max(xs), max(ys)], text))
+            continue
         if not _is_analog(gauge):
             continue
         for arc in gauge.get("arcs") or []:
@@ -575,6 +682,166 @@ def export_labels(source: str | Path = "dataset/synth",
 
 
 def run_export_labels(args: argparse.Namespace) -> None:
-    export_labels(args.source, out_root=EXPORT_ROOT,
+    export_labels(args.source, out_root=args.out,
                   crop_margin=0.02, full_frame=False, limit=None,
                   crnn_height=32, crnn_width=128, negative_dirs=args.negative_dirs)
+
+
+def _link_or_copy(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        raise FileExistsError(f"duplicate merged file: {target}")
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
+def merge_router(sources: list[str | Path], out_root: str | Path = "dataset/export/router-all",
+                 overwrite: bool = False) -> Path:
+    """Merge per-dataset router exports into one three-class YOLO dataset."""
+    out = Path(out_root)
+    if out.exists() and any(out.iterdir()):
+        if not overwrite:
+            raise FileExistsError(f"output is not empty: {out}; pass --overwrite")
+        shutil.rmtree(out)
+    paths = [Path(source) for source in sources]
+    if not paths:
+        raise ValueError("merge_router requires at least one source")
+    for split in ("train", "val", "ood"):
+        (out / "images" / split).mkdir(parents=True, exist_ok=True)
+        (out / "labels" / split).mkdir(parents=True, exist_ok=True)
+    for source in paths:
+        if not (source / "images").is_dir() or not (source / "labels").is_dir():
+            raise FileNotFoundError(f"not a router dataset: {source}")
+        for split in ("train", "val", "ood"):
+            image_dir = source / "images" / split
+            label_dir = source / "labels" / split
+            if not image_dir.is_dir():
+                continue
+            for image in sorted(image_dir.iterdir()):
+                if not image.is_file():
+                    continue
+                label = label_dir / f"{image.stem}.txt"
+                if not label.is_file():
+                    raise FileNotFoundError(f"missing router label: {label}")
+                for line in label.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    class_id = int(line.split()[0])
+                    if class_id not in ROUTER_CLASS.values():
+                        raise ValueError(f"invalid router class {class_id} in {label}")
+                _link_or_copy(image, out / "images" / split / image.name)
+                _link_or_copy(label, out / "labels" / split / label.name)
+    _write_data_yaml(out / "router.yaml", out, ROUTER_NAMES)
+    print(f"router: {len(paths)} source(s) -> {out.resolve()}")
+    return out / "router.yaml"
+
+
+def run_merge_router(args: argparse.Namespace) -> None:
+    sources = args.source
+    if not sources:
+        sources = [
+            f"dataset/export/{name}/router"
+            for name in ("gauge", "digital", "thermometer", "multi")
+        ]
+    merge_router(sources, out_root=args.out, overwrite=args.overwrite)
+
+
+_UNIT_SLUGS = {
+    "μV": "uV", "μA": "uA", "μΩ": "uOhm", "μH": "uH", "μF": "uF",
+    "Ω": "Ohm", "mΩ": "mOhm", "°C": "degC", "°F": "degF",
+}
+
+
+def _class_slug(text: str) -> str:
+    text = str(text)
+    if text in _UNIT_SLUGS:
+        return _UNIT_SLUGS[text]
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_") or "unknown"
+
+
+def _range_key(gauge: dict) -> tuple[str, dict]:
+    value_range = gauge.get("range") or {}
+    vmin = float(value_range["min"])
+    vmax = float(value_range["max"])
+    slug = f"range_{vmin:g}_{vmax:g}".replace("-", "m").replace(".", "p")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", slug)
+    return slug, {"min": vmin, "max": vmax, "unit": gauge.get("unit") or "°C"}
+
+
+def _expand_bbox(bbox, width: int, height: int, margin: float) -> tuple[int, int, int, int] | None:
+    x1, y1, x2, y2 = (float(value) for value in bbox)
+    pad = max(x2 - x1, y2 - y1) * float(margin)
+    x1, y1 = max(0, int(round(x1 - pad))), max(0, int(round(y1 - pad)))
+    x2, y2 = min(width, int(round(x2 + pad))), min(height, int(round(y2 + pad)))
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        return None
+    return x1, y1, x2, y2
+
+
+def export_classify(task: str, source: str | Path, out_root: str | Path,
+                    margin: float = 0.6) -> dict:
+    """Export unit/range crops for YOLO classification training."""
+    if task not in CLS_TASKS:
+        raise ValueError(f"unknown classification task: {task}")
+    from gauge.core.imageio import imread_unicode, imwrite_unicode
+
+    out = Path(out_root)
+    if out.exists():
+        shutil.rmtree(out)
+    scenes = _load_scenes(Path(source), None)
+    classes: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    for scene in scenes:
+        annotation = scene["annotation"]
+        split = scene["split"]
+        image = imread_unicode(scene["image"])
+        if image is None:
+            raise FileNotFoundError(f"failed to read image: {scene['image']}")
+        height, width = image.shape[:2]
+        for gauge in annotation.get("gauges") or []:
+            if task == "unit":
+                if gauge.get("gauge_type") != "digital_display":
+                    continue
+                unit_text = gauge.get("unit_text") or {}
+                bbox = unit_text.get("bbox")
+                if not bbox:
+                    continue
+                label = str(gauge.get("unit") or unit_text.get("content") or "")
+                if not label:
+                    continue
+                slug = _class_slug(label)
+                classes[slug] = {"unit": label}
+            else:
+                if gauge.get("gauge_type") != "mercury_thermometer":
+                    continue
+                bbox = gauge.get("bbox_2d")
+                if not bbox:
+                    continue
+                x, y, w, h = (float(value) for value in bbox)
+                bbox = [x, y, x + w, y + h]
+                slug, metadata = _range_key(gauge)
+                classes[slug] = metadata
+            rect = _expand_bbox(bbox, width, height, margin)
+            if rect is None:
+                continue
+            x1, y1, x2, y2 = rect
+            crop = image[y1:y2, x1:x2]
+            if crop.size == 0:
+                continue
+            target = out / split / slug / f"{annotation['scene_id']}_g{gauge['gauge_id']}.jpg"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            imwrite_unicode(target, crop)
+            counts[slug] = counts.get(slug, 0) + 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "classes.json").write_text(
+        json.dumps({"task": task, "classes": classes, "counts": counts}, ensure_ascii=False, indent=1),
+        encoding="utf-8",
+    )
+    print(f"{task}: classes={len(classes)} counts={counts} -> {out.resolve()}")
+    return {"classes": classes, "counts": counts}
+
+
+def run_export_classify(args: argparse.Namespace) -> None:
+    export_classify(args.task, args.source, args.out, margin=args.margin)

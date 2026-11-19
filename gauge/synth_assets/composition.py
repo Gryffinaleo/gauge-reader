@@ -38,10 +38,22 @@ MODE_LAYOUT_KEYS = {
 
 
 def expected_types(mode: str) -> frozenset[str]:
-    """Gauge types that one scene of ``mode`` must contain."""
+    """Gauge types allowed in one scene of ``mode``.
+
+    For ``multi`` this is the full vocabulary, not a requirement: a scene may
+    contain any non-empty subset of one to three types.
+    """
     if mode not in MODE_TYPES:
         raise ValueError(f"unknown generation mode: {mode}")
     return frozenset(MODE_TYPES[mode])
+
+
+def composition_matches(mode: str, present) -> bool:
+    """Return whether the annotated types satisfy the mode's composition rule."""
+    present = set(present)
+    if mode == "multi":
+        return bool(present) and present <= set(GAUGE_TYPES)
+    return present == set(expected_types(mode))
 
 
 def mode_requires_assets(mode: str) -> bool:
@@ -121,9 +133,26 @@ def _single_composition(cfg: dict, rng, mode: str) -> list[tuple[str, tuple[floa
 
 
 def _multi_composition(cfg: dict, rng) -> list[tuple[str, tuple[float, float], float]]:
+    """Sample one to three distinct types and assign them to random layout slots.
+
+    The slot assignment is deliberately independent of the type.  Training a
+    router on fixed left/centre/right positions would reward a position shortcut
+    instead of the appearance of the gauge.
+    """
+    weights = cfg.get("multi_n_gauges") or {"1": 1.0, "2": 1.0, "3": 1.0}
+    counts = sorted(int(key) for key in weights)
+    count = rng.choices(
+        counts,
+        weights=[float(weights[str(value)]) for value in counts],
+        k=1,
+    )[0]
+    available = list(MODE_TYPES["multi"])
+    slots = list((cfg.get("layouts") or {}).values())
+    count = max(1, min(int(count), len(available), len(slots)))
+    kinds = rng.sample(available, count)
+    chosen_slots = rng.sample(slots, count)
     composition = []
-    for kind in MODE_TYPES["multi"]:
-        slot = cfg["layouts"][kind]
+    for kind, slot in zip(kinds, chosen_slots):
         jitter = float(slot.get("jitter", 0.06))
         x, y = slot["xy"]
         composition.append(

@@ -63,6 +63,24 @@ def render_dial_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
     return out
 
 
+def render_reading_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
+    """Type-aware single-dial visualisation for CLI/notebook use."""
+    if reading.branch in (None, "gauge") or reading.gauge_type in (None, "analog_dial"):
+        return render_dial_result(crop, reading)
+    out = crop.copy()
+    if reading.display_text:
+        cv2.putText(out, f"display: {reading.display_text}", (8, 24),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 180, 0), 2, cv2.LINE_AA)
+    if reading.column_top is not None:
+        x, y = int(reading.column_top[0]), int(reading.column_top[1])
+        cv2.circle(out, (x, y), 4, (0, 0, 255), -1)
+    text = f"{reading.value:.4f} {reading.unit or ''}" if reading.ok else f"REJECT: {reading.reason}"
+    cv2.rectangle(out, (0, 0), (out.shape[1], 34), (30, 30, 30), -1)
+    cv2.putText(out, text, (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                (0, 180, 0) if reading.ok else (0, 0, 255), 2, cv2.LINE_AA)
+    return out
+
+
 def render_image_result(image: np.ndarray, readings: list[DialReading],
                         show_rejected: bool = True) -> np.ndarray:
     out = image.copy()
@@ -95,13 +113,18 @@ def render_image_result(image: np.ndarray, readings: list[DialReading],
                 pos = _pt(c_full, m.angle_deg, geo.radius * 0.55)
                 cv2.putText(out, m.text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 120, 0), 1, cv2.LINE_AA)
 
+        if r.display_text:
+            cv2.putText(out, r.display_text, (x1, min(out.shape[0] - 6, y2 + 18)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 180, 0), 1, cv2.LINE_AA)
+        if r.column_top is not None:
+            cv2.circle(out, (int(r.column_top[0]), int(r.column_top[1])), 5, (0, 0, 255), -1)
         if r.ok:
-            label = f"#{i} {r.value:.3f} {r.unit or ''}"
+            label = f"#{i} {r.value:.3f} {r.unit or ''} [{r.branch or r.gauge_type or 'gauge'}]"
             if r.pointer is not None:
                 label += f" | ang {r.pointer.angle_deg:.1f} deg"
             color = (0, 180, 0)
         else:
-            label = f"#{i} REJECT"
+            label = f"#{i} REJECT [{r.branch or r.gauge_type or 'gauge'}]"
             color = (0, 0, 255)
         cv2.putText(out, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                     color, 2, cv2.LINE_AA)

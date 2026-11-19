@@ -10,14 +10,23 @@ import json
 from pathlib import Path
 
 
-def scene_complete(image_path: Path, annotation_path: Path) -> bool:
+def scene_complete(
+    image_path: Path,
+    annotation_path: Path,
+    composition_version: int | None = None,
+) -> bool:
     if not image_path.is_file() or image_path.stat().st_size == 0:
         return False
     try:
         record = json.loads(annotation_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(record, dict) and bool(record.get("scene_id"))
+    if not isinstance(record, dict) or not record.get("scene_id"):
+        return False
+    if composition_version is not None:
+        if int(record.get("composition_version", 1)) != int(composition_version):
+            return False
+    return True
 
 
 def load_stats(path: Path) -> dict | None:

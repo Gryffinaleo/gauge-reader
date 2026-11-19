@@ -1,0 +1,237 @@
+"""Shared YOLO/CRNN model wrappers for the reading branches.
+
+The wrappers deliberately return plain arrays and ``gauge.core.types`` objects;
+they do not know which gauge branch is consuming the result.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from gauge.core.types import DialDetection, ObbBox
+from tools.net.crnn import CHARSET, CrnnRecognizer, crnn_net_class
+from tools.net.vision import merge_boxes
+
+
+class ModelRegistry:
+    def __init__(self, device: str = "cpu", root: str | Path | None = None):
+        self.device = device
+        self.root = Path(root) if root is not None else Path.cwd()
+        self._cache: dict = {}
+
+    def resolve(self, weights: str | Path) -> Path:
+        path = Path(weights)
+        return path if path.is_absolute() else self.root / path
+
+    def _yolo(self, weights: str | Path, task: str):
+        key = ("yolo", task, str(self.resolve(weights)), self.device)
+        if key not in self._cache:
+            from ultralytics import YOLO
+
+            self._cache[key] = YOLO(str(self.resolve(weights)), task=task)
+        return self._cache[key]
+
+    def detector(self, weights, names=None, conf=0.35, imgsz=1280, iou=0.5, max_det=30):
+        return YoloDetector(
+            self, weights, names=names, conf=conf, imgsz=imgsz, iou=iou, max_det=max_det
+        )
+
+    def obb(self, weights, conf=0.25, imgsz=1280):
+        return YoloObbModel(self, weights, conf=conf, imgsz=imgsz)
+
+    def pose(self, weights, conf=0.25, imgsz=1280):
+        return YoloPoseModel(self, weights, conf=conf, imgsz=imgsz)
+
+    def classifier(self, weights, imgsz=640):
+        return YoloClassifier(self, weights, imgsz=imgsz)
+
+    def text(self, weights, conf=0.25, imgsz=1280):
+        return TextDetector(self, weights, conf=conf, imgsz=imgsz)
+
+    def crnn(self, weights, input_height=32, input_width=128):
+        key = ("crnn", str(self.resolve(weights)), self.device, input_height, input_width)
+        if key not in self._cache:
+            self._cache[key] = CrnnRecognizer(
+                self.resolve(weights), device=self.device,
+                input_height=input_height, input_width=input_width,
+            )
+        return self._cache[key]
+
+
+class YoloDetector:
+    def __init__(self, registry: ModelRegistry, weights, names=None, conf=0.35,
+                 imgsz=1280, iou=0.5, max_det=30):
+        self.registry = registry
+        self.weights = weights
+        self.names = list(names) if names else None
+        self.conf = float(conf)
+        self.imgsz = int(imgsz)
+        self.iou = float(iou)
+        self.max_det = int(max_det)
+
+    def detect(self, image: np.ndarray) -> list[DialDetection]:
+        model = self.registry._yolo(self.weights, "detect")
+        result = model.predict(
+            image, device=self.registry.device, conf=self.conf, imgsz=self.imgsz,
+            iou=self.iou, max_det=self.max_det, verbose=False,
+        )[0]
+        boxes = result.boxes
+        if boxes is None:
+            return []
+        h, w = image.shape[:2]
+        names = result.names or {}
+        detections = []
+        for xyxy, conf, cls_id in zip(
+            boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy(), boxes.cls.cpu().numpy()
+        ):
+            x1, y1, x2, y2 = (float(value) for value in xyxy)
+            pad_x, pad_y = (x2 - x1) * 0.02, (y2 - y1) * 0.02
+            x1, y1 = max(0, int(x1 - pad_x)), max(0, int(y1 - pad_y))
+            x2, y2 = min(w, int(x2 + pad_x)), min(h, int(y2 + pad_y))
+            if x2 - x1 < 8 or y2 - y1 < 8:
+                continue
+            class_id = int(cls_id)
+            gauge_type = None
+            if self.names and 0 <= class_id < len(self.names):
+                gauge_type = self.names[class_id]
+            else:
+                gauge_type = names.get(class_id)
+            detections.append(DialDetection(
+                bbox=np.array([x1, y1, x2, y2], dtype=float),
+                conf=float(conf),
+                crop=image[y1:y2, x1:x2].copy(),
+                cls_id=class_id,
+                gauge_type=str(gauge_type) if gauge_type is not None else None,
+            ))
+        return detections
+
+
+class YoloObbModel:
+    def __init__(self, registry: ModelRegistry, weights, conf=0.25, imgsz=1280):
+        self.registry = registry
+        self.weights = weights
+        self.conf = float(conf)
+        self.imgsz = int(imgsz)
+
+    def predict(self, crop: np.ndarray) -> list[ObbBox]:
+        model = self.registry._yolo(self.weights, "obb")
+        result = model.predict(
+            crop, device=self.registry.device, conf=self.conf, imgsz=self.imgsz, verbose=False
+        )[0]
+        if result.obb is None:
+            return []
+        return [
+            ObbBox(cls_id=int(cls_id), quad=quad.astype(float), conf=float(conf))
+            for quad, cls_id, conf in zip(
+                result.obb.xyxyxyxy.cpu().numpy(),
+                result.obb.cls.cpu().numpy(),
+                result.obb.conf.cpu().numpy(),
+            )
+        ]
+
+
+class YoloPoseModel:
+    def __init__(self, registry: ModelRegistry, weights, conf=0.25, imgsz=1280):
+        self.registry = registry
+        self.weights = weights
+        self.conf = float(conf)
+        self.imgsz = int(imgsz)
+
+    def predict(self, crop: np.ndarray):
+        model = self.registry._yolo(self.weights, "pose")
+        result = model.predict(
+            crop, device=self.registry.device, conf=self.conf, imgsz=self.imgsz, verbose=False
+        )[0]
+        keypoints = result.keypoints
+        if keypoints is None or len(keypoints.xy) == 0:
+            return None, None, 0.0
+        boxes = result.boxes
+        scores = boxes.conf.cpu().numpy() if boxes is not None else np.ones(len(keypoints.xy))
+        index = int(np.argmax(scores))
+        points = keypoints.xy[index].cpu().numpy().astype(float)
+        return points, boxes, float(scores[index])
+
+
+class YoloClassifier:
+    def __init__(self, registry: ModelRegistry, weights, imgsz=640):
+        self.registry = registry
+        self.weights = weights
+        self.imgsz = int(imgsz)
+
+    def predict(self, crop: np.ndarray) -> tuple[str | None, float]:
+        model = self.registry._yolo(self.weights, "classify")
+        result = model.predict(
+            crop, device=self.registry.device, imgsz=self.imgsz, verbose=False
+        )[0]
+        probs = result.probs
+        if probs is None:
+            return None, 0.0
+        index = int(probs.top1)
+        names = result.names or {}
+        name = names.get(index) if isinstance(names, dict) else None
+        return (str(name) if name is not None else None), float(probs.top1conf)
+
+
+class TextDetector:
+    def __init__(self, registry: ModelRegistry, weights, conf=0.25, imgsz=1280):
+        self.registry = registry
+        self.weights = weights
+        self.conf = float(conf)
+        self.imgsz = int(imgsz)
+
+    def predict(self, crop: np.ndarray) -> list[list[float]]:
+        model = self.registry._yolo(self.weights, "detect")
+        result = model.predict(
+            crop, device=self.registry.device, conf=self.conf, imgsz=self.imgsz, verbose=False
+        )[0]
+        boxes = result.boxes
+        if boxes is None:
+            return []
+        return [
+            [float(v) for v in xyxy] + [float(conf)]
+            for xyxy, conf in zip(boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy())
+        ]
+
+
+__all__ = [
+    "CHARSET", "CrnnRecognizer", "crnn_net_class", "ModelRegistry",
+    "YoloDetector", "YoloObbModel", "YoloPoseModel", "YoloClassifier", "TextDetector",
+    "YoloTrainer", "merge_boxes",
+]
+
+
+class YoloTrainer:
+    """Training wrapper kept next to the model wrappers so tools/net owns YOLO I/O."""
+
+    def __init__(self, model_name: str = "weights/yolo26n.pt", device: str = "cpu",
+                 task: str | None = None):
+        from ultralytics import YOLO
+
+        self.model = YOLO(str(model_name))
+        self.device = device
+        self.task = self.model.task
+        if task and task != self.task:
+            raise ValueError(f"model task '{self.task}' does not match requested task '{task}'")
+
+    def train(self, data_yaml, epochs=50, batch_size=8, imgsz=640, amp=True, plots=True,
+              project="outputs/train", name="exp", **kwargs):
+        return self.model.train(
+            data=str(data_yaml), epochs=epochs, batch=batch_size, imgsz=imgsz,
+            amp=amp, plots=plots, device=self.device, project=str(project), name=name,
+            exist_ok=True, pretrained=True, optimizer="auto", **kwargs,
+        )
+
+    def validate(self, data_yaml, weights_path=None, **kwargs):
+        if weights_path:
+            from ultralytics import YOLO
+
+            self.model = YOLO(str(weights_path))
+        return self.model.val(data=str(data_yaml), device=self.device, **kwargs)
+
+    def predict(self, image_path, conf_threshold=0.25, names=None):
+        results = self.model(image_path, conf=conf_threshold, device=self.device)
+        if names:
+            for result in results:
+                result.names = {index: name for index, name in enumerate(names)}
+        return results

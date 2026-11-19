@@ -44,7 +44,7 @@ from gauge.synth.spec import parse_catalog
 from gauge.synth_assets.assetlib import load_templates, purge_asset_data
 from gauge.synth_assets.composition import (
     asset_groups,
-    expected_types,
+    composition_matches,
     sample_mode_composition,
 )
 from gauge.synth_assets.instances import create_asset_digital, create_asset_mercury
@@ -63,13 +63,16 @@ def generate(cfg: dict) -> Path:
     scene_setup(cfg)
     build_pointer_cache()
     font_pool = build_font_pool(asset_root, random.Random(0), int(cfg.get("font_pool", 8)))
+    unit_font = _load_unit_font(asset_root, cfg)
     templates = load_templates(cfg, groups=asset_groups(mode))
     log(f"mode={mode} output={out_dir} templates={sorted(templates['digital']) + sorted(templates['mercury'])}")
     start = int(cfg["start_seed"])
     count = int(cfg["count"])
+    composition_version = int(cfg.get("composition_version", 1))
     default_stats = {
         "count": 0,
         "mode": mode,
+        "composition_version": composition_version,
         "by_type": {},
         "by_source": {},
         "by_split": {},
@@ -77,10 +80,16 @@ def generate(cfg: dict) -> Path:
         "failures": [],
     }
     stats = load_stats(out_dir / "stats.json") or default_stats
+    if int(stats.get("composition_version", 1)) != composition_version:
+        stats = default_stats
+        manifest_path = out_dir / "manifest.jsonl"
+        if manifest_path.exists():
+            manifest_path.unlink()
     for key, value in default_stats.items():
         stats.setdefault(key, value)
     stats.setdefault("failures", [])
     stats["mode"] = mode
+    stats["composition_version"] = composition_version
     manifest_path = out_dir / "manifest.jsonl"
     stats_path = out_dir / "stats.json"
     started = time.time()
@@ -91,13 +100,15 @@ def generate(cfg: dict) -> Path:
             scene_id = f"{mode}_{seed:06d}"
             image_path = out_dir / "images" / f"{scene_id}.jpg"
             annotation_path = out_dir / "annotations" / f"{scene_id}.json"
-            if scene_complete(image_path, annotation_path):
+            if scene_complete(image_path, annotation_path, composition_version):
                 done += 1
                 report_progress(out_dir, done, count, started, seed, status="resuming",
                                 failures=len(stats["failures"]))
                 continue
             try:
-                row = run_image(cfg, catalog, asset_root, templates, font_pool, seed, out_dir)
+                row = run_image(
+                    cfg, catalog, asset_root, templates, font_pool, unit_font, seed, out_dir
+                )
             except Exception as error:  # one failed seed must not stop a batch
                 log("seed", seed, "FAILED", repr(error))
                 stats["failures"].append({"seed": seed, "error": repr(error)})
@@ -116,6 +127,7 @@ def generate(cfg: dict) -> Path:
                         "annotation": f"annotations/{row['scene_id']}.json",
                         "split": row["split"],
                         "mode": mode,
+                        "composition_version": composition_version,
                         "seed": row["seed"],
                         "n_gauges": row["n_gauges"],
                         "gauge_types": row["gauge_types"],
@@ -140,7 +152,7 @@ def generate(cfg: dict) -> Path:
 
 
 def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
-              font_pool: list, seed: int, out_dir: Path) -> dict:
+              font_pool: list, unit_font, seed: int, out_dir: Path) -> dict:
     rng = random.Random(seed)
     split = assign_split(seed, cfg)
     ood = split == "ood"
@@ -164,7 +176,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
     for _attempt in range(MAX_ATTEMPTS):
         composition = sample_mode_composition(cfg, rng)
         instances = _create_scene_instances(
-            composition, cfg, catalog, asset_root, templates, font_pool, rng
+            composition, cfg, catalog, asset_root, templates, font_pool, unit_font, rng
         )
         bpy.context.view_layer.update()
         if rng.random() < float(cfg.get("wall_prob", 0.5)):
@@ -199,7 +211,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
             for instance, metric in zip(instances, info["metrics"])
         ]
         present = sorted({gauge["gauge_type"] for gauge in gauges})
-        if set(present) != set(expected_types(cfg["mode"])):
+        if not composition_matches(cfg["mode"], present):
             _discard_scene()
             continue
         name = f"{cfg['mode']}_{seed:06d}"
@@ -214,6 +226,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
             "split": split,
             "source": "synth" if cfg["mode"] == "gauge" else "synth-asset",
             "variant": cfg["mode"],
+            "composition_version": int(cfg.get("composition_version", 1)),
             "seed": seed,
             "git_commit": str(os.environ.get("SYNTH_GIT_COMMIT", "unknown")),
             "gauge_types": present,
@@ -247,7 +260,7 @@ def run_image(cfg: dict, catalog: list, asset_root: Path, templates: dict,
 
 
 def _create_scene_instances(composition, cfg: dict, catalog: list, asset_root: Path,
-                      templates: dict, font_pool: list, rng) -> list:
+                      templates: dict, font_pool: list, unit_font, rng) -> list:
     instances = []
     for idx, (kind, xy, roll) in enumerate(composition):
         source = _choose_source(cfg, kind, rng)
@@ -265,6 +278,7 @@ def _create_scene_instances(composition, cfg: dict, catalog: list, asset_root: P
                 _sample_digital_spec(rng, cfg),
                 rng,
                 cfg["screen_px"],
+                unit_font=unit_font,
             )
             instance.source = source
         elif kind == MERCURY:
@@ -295,6 +309,22 @@ def _sample_digital_spec(rng, cfg: dict):
     allowed = tuple(cfg.get("digital", {}).get("allowed_units", ("V", "mV")))
     unit = spec.unit if spec.unit in allowed else allowed[0]
     return replace(spec, unit=unit, mode="lcd")
+
+
+def _load_unit_font(asset_root: Path, cfg: dict):
+    """Load a font with Greek/Ohm glyphs for the editable unit label."""
+    name = str((cfg.get("digital") or {}).get("unit_font") or "").strip()
+    if not name:
+        return None
+    path = asset_root / "font_files" / name
+    if not path.is_file():
+        log(f"unit font not found: {path}; falling back to font pool")
+        return None
+    try:
+        return bpy.data.fonts.load(str(path))
+    except RuntimeError:
+        log(f"unit font failed to load: {path}; falling back to font pool")
+        return None
 
 
 def _discard_scene() -> None:

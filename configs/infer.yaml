@@ -20,6 +20,7 @@ variants:
       pointer: {method: pose}
   classical:            # no neural networks: Hough dial/geometry, registry scale
     stages:
+      router: {method: "off"}
       detect: {method: hough}
       geometry: {method: hough}
       pointer: {method: polar_projection}
@@ -27,6 +28,40 @@ variants:
       calibration: {scale_source: registry}
 
 stages:
+  router:               # S0: three-class gauge-type detector (multi/router-all)
+    method: yolo        # yolo | off
+    weights: outputs/train/router-all/router/weights/best.pt
+    conf: 0.35
+    imgsz: 1280
+    iou: 0.5
+    max_det: 30
+    names: [analog_dial, digital_display, mercury_thermometer]
+
+  digital:              # digital branch; missing weights reject, never run analog
+    screen:
+      weights: outputs/train/digital/screen/weights/best.pt
+      conf: 0.25
+      imgsz: 1280
+    crnn:
+      weights: outputs/train/digital/crnn/best.pt
+      input_height: 32
+      input_width: 128
+      min_conf: 0.0
+    unit:
+      weights: outputs/train/digital/unit/weights/best.pt
+      classes: dataset/export/digital/unit/classes.json
+      required: false
+
+  thermometer:          # thermometer branch; column pose + range classifier
+    thermo_pose:
+      weights: outputs/train/thermometer/thermo_pose/weights/best.pt
+      conf: 0.25
+      imgsz: 1280
+    range:
+      weights: outputs/train/thermometer/range/weights/best.pt
+      classes: dataset/export/thermometer/range/classes.json
+    column_margin: 0.02
+
   detect:               # S0: yolo (table dial detection) | hough
     method: yolo
     weights: outputs/train/detect/weights/best.pt
@@ -41,12 +76,12 @@ stages:
     max_ratio: 0.80
 
   obb:                  # S0 second stage: OBB classes scale / center / pointer (crop domain)
-    weights: outputs/train/obb/weights/best.pt
+    weights: outputs/train/gauge/obb/weights/best.pt
     conf: 0.25
     imgsz: 1280         # must match the crop-domain training size
 
   pose:                 # S1/S2 alternative: yolo26n-pose keypoints (crop domain)
-    weights: outputs/train/pose/weights/best.pt
+    weights: outputs/train/gauge/pose/weights/best.pt
     conf: 0.25
     imgsz: 1280         # must match the crop-domain training size
     geometry_fallback: true  # fall back to prior-circle/Hough geometry when keypoints fail
@@ -68,8 +103,8 @@ stages:
   scale:                # S3: text box detection + CRNN recognition (value + unit)
     engine: crnn             # crnn | none
     detector: yolo           # yolo (text detector) | polar (ring unwrap)
-    weights: outputs/train/crnn/best.pt
-    text_weights: outputs/train/text/weights/best.pt
+    weights: outputs/train/gauge/crnn/best.pt
+    text_weights: outputs/train/gauge/text/weights/best.pt
     text_conf: 0.25
     text_imgsz: 1280        # must match the crop-domain training size
     text_multi_scale: [0.75, 1.0, 1.25]

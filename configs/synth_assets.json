@@ -2,12 +2,14 @@
   "output": "dataset/synth",
   "mode": "multi",
   "mode_outputs": {
-    "gauge": "dataset/synth/gauge",
-    "digital": "dataset/synth/digital",
-    "thermometer": "dataset/synth/thermometer",
-    "multi": "dataset/synth/multi"
+    "gauge": "dataset/synth-gauge",
+    "digital": "dataset/synth-digital",
+    "thermometer": "dataset/synth-thermometer",
+    "multi": "dataset/synth-multi"
   },
   "n_gauges": {"1": 0.6, "2": 0.3, "3": 0.1},
+  "multi_n_gauges": {"1": 1.0, "2": 1.0, "3": 1.0},
+  "composition_version": 2,
   "mode_layouts": {
     "gauge": {"xy": [0.0, 0.0], "roll": [-8.0, 8.0], "jitter": 0.06},
     "digital": {"xy": [0.0, 0.0], "roll": [-6.0, 6.0], "jitter": 0.04},
@@ -31,7 +33,15 @@
     "digits4_prob": 0.8,
     "overload_prob": 0.0,
     "blank_prob": 0.0,
-    "allowed_units": ["V", "mV"]
+    "unit_font": "arial.ttf",
+    "allowed_units": [
+      "kV", "V", "mV", "\u03bcV",
+      "A", "mA", "\u03bcA",
+      "\u03a9", "m\u03a9", "\u03bc\u03a9",
+      "H", "mH", "\u03bcH", "nH",
+      "F", "mF", "\u03bcF", "nF",
+      "\u00b0C", "\u00b0F"
+    ]
   },
   "mercury": {"label_step_target": 10.0},
   "degradation": {
