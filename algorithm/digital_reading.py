@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from algorithm.base import BranchContext
-from gauge.core.types import DIGITAL, DialDetection, DialReading
+from gauge.core.types import DIGITAL, ChannelReading, DialDetection, DialReading
 from tools.net.vision import quad_is_valid, warp_quad
 
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -118,12 +118,29 @@ class DigitalReader:
                 reading.unit = entry.get("unit")
             elif entry:
                 reading.unit = str(entry)
-            reading.route_conf = float(unit_conf)
+            reading.unit_conf = float(unit_conf)
         elif ctx.cfg.get("stages.digital.unit.required", False):
             reading.rejected = True
             reading.reason = "digital unit model missing"
             self._trace(trace, reading, timings)
             return reading
+        unit = reading.unit or ""
+        if unit in {"°C", "°F"}:
+            quantity = "temperature"
+        elif unit in {"mm", "inch", "in"}:
+            quantity = "displacement"
+        elif unit in {"kV", "V", "mV", "μV"}:
+            quantity = "voltage"
+        elif unit in {"A", "mA", "μA"}:
+            quantity = "current"
+        elif unit in {"Ω", "mΩ", "μΩ"}:
+            quantity = "resistance"
+        else:
+            quantity = "unknown"
+        reading.add_channel(ChannelReading(
+            channel_id="digital_reading", quantity=quantity, value=reading.value,
+            unit=reading.unit, indicator_id="display_0", is_primary=True, conf=reading.display_conf,
+        ))
         self._trace(trace, reading, timings)
         return reading
 

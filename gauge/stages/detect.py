@@ -51,9 +51,8 @@ class DialDetector:
         max_det: int = 30,
         min_ratio: float = 0.02,
         max_ratio: float = 0.80,
+        models=None,
     ):
-        from ultralytics import YOLO
-
         self.device = device
         self.det_conf = float(conf)
         self.det_imgsz = int(imgsz)
@@ -66,8 +65,13 @@ class DialDetector:
         self.max_ratio = float(max_ratio)
         self.obb_conf = float(obb_conf if obb_conf is not None else conf)
         self.obb_imgsz = int(obb_imgsz if obb_imgsz is not None else imgsz)
-        self.det = YOLO(str(det_weights), task="detect")
-        self.obb = YOLO(str(obb_weights), task="obb") if obb_weights is not None else None
+        if models is not None:
+            self.det = models._yolo(det_weights, "detect")
+            self.obb = models._yolo(obb_weights, "obb") if obb_weights is not None else None
+        else:
+            from ultralytics import YOLO
+            self.det = YOLO(str(det_weights), task="detect")
+            self.obb = YOLO(str(obb_weights), task="obb") if obb_weights is not None else None
 
     def _iou(self, a, b) -> float:
         x1, y1 = max(a[0], b[0]), max(a[1], b[1])

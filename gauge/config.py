@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,7 @@ DEFAULTS: dict = {
             "imgsz": 1280,
             "iou": 0.5,
             "max_det": 30,
-            "names": ["analog_dial", "digital_display", "mercury_thermometer"],
+            "names": ["analog_pointer", "digital_display", "liquid_column"],
         },
         "digital": {
             "screen": {"weights": None, "conf": 0.25, "imgsz": 1280},
@@ -169,11 +170,21 @@ class Config(dict):
         return cls(data)
 
 
+def _expand_dataset_paths(value):
+    if isinstance(value, dict):
+        return {key: _expand_dataset_paths(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_expand_dataset_paths(item) for item in value]
+    if isinstance(value, str) and "${GAUGE_DATASET_ROOT}" in value and os.environ.get("GAUGE_DATASET_ROOT"):
+        return value.replace("${GAUGE_DATASET_ROOT}", os.environ["GAUGE_DATASET_ROOT"])
+    return value
+
+
 def _read_yaml(path: str | Path) -> dict:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"config must be a mapping: {path}")
-    return data
+    return _expand_dataset_paths(data)
 
 
 def registry_entries(cfg) -> dict:

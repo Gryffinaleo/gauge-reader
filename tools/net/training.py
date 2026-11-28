@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -69,7 +70,14 @@ def require_option(value, label: str):
 
 
 def repo_path(value: str | Path) -> Path:
-    path = Path(value)
+    text = str(value)
+    marker = "${GAUGE_DATASET_ROOT}"
+    if marker in text:
+        root = os.environ.get("GAUGE_DATASET_ROOT")
+        if not root:
+            raise SystemExit("GAUGE_DATASET_ROOT is not set; pass --data explicitly or set it to the gauge-dataset root")
+        text = text.replace(marker, root)
+    path = Path(text).expanduser()
     return path if path.is_absolute() else REPO_ROOT / path
 
 
@@ -263,15 +271,14 @@ def _torch_device(torch, name: str):
 
 
 def _crnn_charset(root: Path) -> str:
-    from gauge.stages.scale import CHARSET
+    from tools.net.crnn import CHARSET
 
     path = root / "charset.txt"
-    if path.is_file():
-        charset = path.read_text(encoding="utf-8").strip()
-        if charset != CHARSET:
-            raise SystemExit(f"charset mismatch: dataset={charset!r} model={CHARSET!r}")
-    return CHARSET
+    return path.read_text(encoding="utf-8").strip() if path.is_file() else CHARSET
 
+
+def _crnn_checkpoint(net, charset: str) -> dict:
+    return {"state_dict": net.state_dict(), "charset": charset, "format": "gauge-crnn-v1"}
 
 def _crnn_items(root: Path, split: str) -> list[tuple[Path, str]]:
     path = root / "labels" / f"{split}.txt"
@@ -407,7 +414,7 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     import torch
     from torch.utils.data import DataLoader
 
-    from gauge.stages.scale import _crnn_net_class
+    from tools.net.crnn import crnn_net_class
 
     root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
     device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
@@ -440,9 +447,12 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     train_loader = DataLoader(train_set, batch_size=batch, shuffle=True, num_workers=0, collate_fn=_crnn_collate)
     val_loader = DataLoader(val_set, batch_size=batch, shuffle=False, num_workers=0, collate_fn=_crnn_collate) if val_set else None
 
-    net = _crnn_net_class()()
+    net = crnn_net_class(charset)()
     if args.model:
-        state = torch.load(model_source(args.model), map_location="cpu")
+        checkpoint = torch.load(model_source(args.model), map_location="cpu")
+        state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
+        if isinstance(checkpoint, dict) and checkpoint.get("charset") not in (None, charset):
+            raise SystemExit("checkpoint charset differs from the selected dataset")
         fc_weight = state.get("fc.weight") if isinstance(state, dict) else None
         expected = len(charset) + 1
         if fc_weight is not None and int(fc_weight.shape[0]) != expected:
@@ -482,11 +492,11 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
             message += f" val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f} strips={count}"
             if accuracy > best:
                 best = accuracy
-                torch.save(net.state_dict(), weights_out)
+                torch.save(_crnn_checkpoint(net, charset), weights_out)
         print(message)
-        torch.save(net.state_dict(), weights_out.with_name("last.pt"))
+        torch.save(_crnn_checkpoint(net, charset), weights_out.with_name("last.pt"))
     if val_loader is None:
-        torch.save(net.state_dict(), weights_out)
+        torch.save(_crnn_checkpoint(net, charset), weights_out)
     print(f"CRNN checkpoint: {weights_out} (best_acc={best if best >= 0 else 'n/a'})")
     return weights_out
 
@@ -494,7 +504,7 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
 def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     import torch
     from torch.utils.data import DataLoader
-    from gauge.stages.scale import _crnn_net_class
+    from tools.net.crnn import crnn_net_class
 
     root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
     if args.weights:
@@ -517,8 +527,12 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     Dataset = _crnn_dataset_class()
     dataset = Dataset(items, input_height, input_width, char_to_index)
     loader = DataLoader(dataset, batch_size=batch, shuffle=False, num_workers=0, collate_fn=_crnn_collate)
-    net = _crnn_net_class()()
-    net.load_state_dict(torch.load(weights, map_location="cpu"))
+    net = crnn_net_class(charset)()
+    checkpoint = torch.load(weights, map_location="cpu")
+    if isinstance(checkpoint, dict) and checkpoint.get("charset") not in (None, charset):
+        raise SystemExit("checkpoint charset differs from the selected dataset")
+    state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
+    net.load_state_dict(state)
     net.to(device)
     accuracy, decimal_recall, count = _crnn_evaluate(net, loader, device, charset)
     print(f"task=crnn device={device} split={args.split} strips={count} "

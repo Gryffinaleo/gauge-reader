@@ -10,9 +10,9 @@ CLASS_POINTER = 2
 OBB_CLASS_NAMES = ("scale", "center", "pointer")
 DETECT_CLASS_NAMES = ("clock",)
 
-ANALOG = "analog_dial"
+ANALOG = "analog_pointer"
 DIGITAL = "digital_display"
-MERCURY = "mercury_thermometer"
+MERCURY = "liquid_column"
 GAUGE_TYPES = (ANALOG, DIGITAL, MERCURY)
 GAUGE_TYPE_IDS = {name: index for index, name in enumerate(GAUGE_TYPES)}
 ROUTER_NAMES = list(GAUGE_TYPES)
@@ -21,11 +21,13 @@ SOURCE_CRNN = "crnn"
 SOURCE_REGISTRY = "registry"
 SOURCE_NONE = "none"
 
+
 @dataclass
 class ObbBox:
     cls_id: int
     quad: np.ndarray
     conf: float
+
 
 @dataclass
 class DialDetection:
@@ -34,12 +36,15 @@ class DialDetection:
     crop: np.ndarray
     cls_id: int | None = None
     gauge_type: str | None = None
+    instrument_class: str | None = None
+
 
 @dataclass
 class TickMark:
     angle_deg: float
     center: tuple
     length: float
+
 
 @dataclass
 class DialGeometry:
@@ -60,6 +65,7 @@ class ScaleMark:
     s_coord: float | None = None
     conf: float = 1.0
     role: str = "value"
+    radius_ratio: float | None = None
 
 
 @dataclass
@@ -70,6 +76,7 @@ class PointerPose:
     method: str = ""
     conf: float = 1.0
 
+
 @dataclass
 class Calibration:
     a: float = 0.0
@@ -78,6 +85,21 @@ class Calibration:
     residuals: np.ndarray | None = None
     max_residual: float = 0.0
     source: str = ""
+
+
+@dataclass
+class ChannelReading:
+    channel_id: str
+    quantity: str
+    value: float | None = None
+    unit: str | None = None
+    scale_id: str | None = None
+    indicator_id: str | None = None
+    is_primary: bool = True
+    conf: float | None = None
+    rejected: bool = False
+    reason: str = ""
+
 
 @dataclass
 class DialReading:
@@ -91,12 +113,24 @@ class DialReading:
     scale_marks: list = field(default_factory=list)
     calibration: Calibration | None = None
     gauge_type: str | None = None
+    instrument_class: str | None = None
     branch: str | None = None
     display_text: str | None = None
     display_conf: float | None = None
     column_top: tuple | None = None
     column_fraction: float | None = None
     route_conf: float | None = None
+    unit_conf: float | None = None
+    range_conf: float | None = None
+    stage_conf: dict = field(default_factory=dict)
+    channels: list[ChannelReading] = field(default_factory=list)
+
+    def add_channel(self, channel: ChannelReading) -> None:
+        """Append a channel and mirror the primary value for existing consumers."""
+        self.channels.append(channel)
+        if channel.is_primary:
+            self.value = channel.value
+            self.unit = channel.unit
 
     @property
     def ok(self) -> bool:

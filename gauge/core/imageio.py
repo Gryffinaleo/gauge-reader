@@ -25,8 +25,8 @@ def fit_strip(gray: np.ndarray, height: int, width: int) -> np.ndarray:
 
     The strip is resized to the target height with the width scaled
     proportionally, then right-padded with edge replication. Training
-    (``tools/data/dataset.py``) and inference (``CrnnRecognizer``) share this
-    function so both see the same crop geometry.
+    The independent ``gauge-dataset`` exporter and inference use this same
+    aspect-ratio contract so both see the same crop geometry.
     """
     src_h, src_w = gray.shape[:2]
     new_w = max(4, min(int(width), int(round(src_w * height / src_h))))

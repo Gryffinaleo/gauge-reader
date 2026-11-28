@@ -19,10 +19,52 @@ class ModelRegistry:
         self.device = device
         self.root = Path(root) if root is not None else Path.cwd()
         self._cache: dict = {}
+        self._warmed: set[tuple] = set()
 
     def resolve(self, weights: str | Path) -> Path:
         path = Path(weights)
         return path if path.is_absolute() else self.root / path
+
+    def preload(self, specs: list[dict], warmup: bool = False) -> None:
+        """Instantiate configured models once and optionally warm each graph once."""
+        image = np.zeros((64, 64, 3), dtype=np.uint8)
+        for spec in specs:
+            kind = str(spec["kind"])
+            weights = spec["weights"]
+            if not weights:
+                continue
+            key = (kind, str(self.resolve(weights)), self.device)
+            if kind == "crnn":
+                recognizer = self.crnn(
+                    weights,
+                    input_height=int(spec.get("input_height", 32)),
+                    input_width=int(spec.get("input_width", 128)),
+                )
+                recognizer._ensure_net()
+            else:
+                task = {"detector": "detect", "text": "detect", "obb": "obb",
+                        "pose": "pose", "classifier": "classify"}[kind]
+                self._yolo(weights, task)
+            if not warmup or key in self._warmed:
+                continue
+            if kind == "detector":
+                self.detector(weights, conf=float(spec.get("conf", 0.35)),
+                              imgsz=int(spec.get("imgsz", 64))).detect(image)
+            elif kind == "text":
+                self.text(weights, conf=float(spec.get("conf", 0.25)),
+                          imgsz=int(spec.get("imgsz", 64))).predict(image)
+            elif kind == "obb":
+                self.obb(weights, imgsz=int(spec.get("imgsz", 64))).predict(image)
+            elif kind == "pose":
+                self.pose(weights, imgsz=int(spec.get("imgsz", 64))).predict(image)
+            elif kind == "classifier":
+                self.classifier(weights, imgsz=int(spec.get("imgsz", 64))).predict(image)
+            elif kind == "crnn":
+                self.crnn(weights).recognize([image])
+            self._warmed.add(key)
+
+    def cache_info(self) -> dict:
+        return {"entries": len(self._cache), "warmed": len(self._warmed)}
 
     def _yolo(self, weights: str | Path, task: str):
         key = ("yolo", task, str(self.resolve(weights)), self.device)

@@ -2,7 +2,7 @@
 
 The notebooks stay thin: they only hold editable configuration cells and calls
 into this module, which delegates to the same implementations used by
-``main.py`` (tools.net.training / tools.net.evaluate / tools.data.dataset / tools.net.inference).
+``main.py`` (tools.net.training / tools.net.evaluate / tools.net.inference).
 """
 from __future__ import annotations
 
@@ -40,12 +40,12 @@ VARIANT_STAGES = {
 }
 READING_COLUMNS = ("file", "dial", "gauge_type", "branch", "value", "unit", "rejected",
                    "reason", "conf", "scale_source", "n_scale_marks", "score")
-# Real-photo inference profile: looser S0 recall, merged text scales, radial CRNN
-# retries and geometry fallbacks. Synthetic evaluation keeps the config defaults.
+# Real-photo inference profile: looser S0 recall, adaptive multi-scale text,
+# radial CRNN retries and geometry fallbacks. Synthetic evaluation keeps defaults.
 REAL_OVERRIDES = {
     "stages.scale.text_conf": 0.12,
     "stages.scale.text_merge_iou": 0.5,
-    "stages.scale.text_merge_all": True,
+    "stages.scale.text_merge_all": False,
     "stages.scale.text_rotate": "auto",
     "stages.scale.text_max_size_ratio": 0.55,
     "stages.scale.text_min_height_ratio": 0.16,
@@ -228,14 +228,6 @@ def metrics_summary(metrics) -> dict[str, Any]:
     if pose is not None:
         summary["pose mAP50"] = round(float(pose.map50), 4)
     return summary
-
-
-def export_training_labels(*, repo: Path, synth_dir: str | Path, export_dir: str | Path,
-                           negative_dirs: tuple[str, ...] | list[str] | None = None) -> None:
-    from tools.data.dataset import export_labels
-
-    export_labels(source=resolve_path(synth_dir, repo), out_root=str(resolve_path(export_dir, repo)),
-                  negative_dirs=negative_dirs)
 
 
 def train_stage(*, repo: Path, task: str, **options: Any) -> Path:

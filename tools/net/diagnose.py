@@ -187,6 +187,7 @@ def run_diagnosis(args: argparse.Namespace) -> None:
     gt_errors: list[dict] = []
     failures: list[tuple[Path, int]] = []
     started = time.perf_counter()
+    result_cache: dict[Path, list] = {}
 
     for image_path in images:
         image = imread_unicode(image_path)
@@ -195,6 +196,7 @@ def run_diagnosis(args: argparse.Namespace) -> None:
         height, width = image.shape[:2]
         trace: dict = {}
         readings = pipeline.read_image(image, trace=trace)
+        result_cache[image_path] = readings
         stage_times.setdefault("detect", []).append(float(trace.get("detect_ms") or 0.0))
         gt_matches = _match_gt(gt_rows, [list(map(float, det["bbox"])) for det in trace.get("detections", [])],
                                image_path.name)
@@ -320,7 +322,7 @@ def run_diagnosis(args: argparse.Namespace) -> None:
         image = imread_unicode(image_path)
         if image is None:
             continue
-        readings = pipeline.read_image(image)
+        readings = result_cache[image_path]
         canvas = _annotate(image, readings, dial if dial < len(readings) else None)
         cv2.imwrite(str(failures_dir / f"{image_path.stem}_d{dial}.jpg"), canvas)
 

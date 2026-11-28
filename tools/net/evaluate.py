@@ -26,9 +26,9 @@ DEFAULT_REAL_CROPS = _REPO_ROOT / "references" / "realcam-data" / "crops"
 def add_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("evaluate", help="Evaluate S0..S4 on synthetic and real stage data")
     parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
-    parser.add_argument("--dataset", default=str(DEFAULT_SYNTH), help="synthetic dataset root")
+    parser.add_argument("--dataset", default=None, help="canonical synthetic dataset root from gauge-dataset")
     parser.add_argument("--type", default=None,
-                        choices=("analog_dial", "digital_display", "mercury_thermometer"))
+                        choices=("analog_pointer", "digital_display", "liquid_column"))
     parser.add_argument("--report", default="outputs/eval/report.json", help="JSON report output")
     parser.set_defaults(func=run_evaluation)
 
@@ -100,6 +100,19 @@ def _reason_bucket(reason: str) -> str:
     return "other"
 
 
+def evaluation_truth(instrument: dict) -> tuple[float | None, dict | None]:
+    """Return primary-channel value and its linked scale range without dataset imports."""
+    channels = instrument.get("channels") or []
+    channel = next((item for item in channels if item.get("is_primary")), None)
+    if channel is None:
+        return None, None
+    scale = next((item for item in instrument.get("scales") or []
+                  if item.get("scale_id") == channel.get("scale_id")), None)
+    value = channel.get("value")
+    return (float(value) if value is not None else None,
+            (scale or {}).get("range"))
+
+
 def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None, *,
                    collect_errors: bool = False, collect_records: bool = False,
                    gauge_type: str | None = None) -> dict:
@@ -128,11 +141,11 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
             continue
         result["detections"] += len(readings)
         predictions = [reading for reading in readings if reading.detection is not None]
-        for gauge in record.get("gauges") or []:
-            kind = gauge.get("gauge_type", "analog_dial")
+        for gauge in record.get("instruments") or []:
+            kind = gauge.get("reading_method")
             if gauge_type and kind != gauge_type:
                 continue
-            gt_value = gauge.get("reading", gauge.get("value"))
+            gt_value, gt_range = evaluation_truth(gauge)
             if gt_value is None:
                 continue
             result["gauges"] += 1
@@ -165,7 +178,7 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
                 continue
             result["accepted"] += 1
             bucket["accepted"] += 1
-            value_range = gauge.get("range") or {}
+            value_range = gt_range or {}
             span = float(value_range["max"] - value_range["min"]) if "max" in value_range else 0.0
             difference = abs(float(reading.value) - float(gt_value))
             error = difference / max(span, 1e-9) * 100.0 if span > 0 else difference
@@ -297,7 +310,7 @@ def _eval_real_crops(pipeline, cfg, dataset: Path, limit: int | None = None) -> 
             result["reasons"]["pointer"] += 1
             continue
         try:
-            marks, source, unit = scale.run_scale_labels(crop, geo, cfg, pipeline.registry)
+            marks, source, unit = scale.run_scale_labels(crop, geo, cfg, pipeline.registry, pipeline.models)
         except Exception:
             result["reasons"]["exception"] += 1
             continue
@@ -349,6 +362,8 @@ def run_evaluation(args: argparse.Namespace) -> None:
         "real_full": None,
         "real_crops": None,
     }
+    if not args.dataset:
+        raise SystemExit("evaluate requires --dataset pointing to a gauge-dataset canonical output")
     dataset = Path(args.dataset)
     report["synth"] = evaluate_synth(pipeline, dataset, "val", gauge_type=args.type)
     print(f"[synth] {json.dumps(report['synth'], ensure_ascii=False)}")

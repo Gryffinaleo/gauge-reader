@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from algorithm.base import BranchContext
-from gauge.core.types import MERCURY, DialDetection, DialReading
+from gauge.core.types import MERCURY, ChannelReading, DialDetection, DialReading
 from tools.net.vision import project_point_on_line
 
 
@@ -94,7 +94,12 @@ class ThermometerReader:
         vmax = float(entry["max"])
         reading.value = vmin + fraction * (vmax - vmin)
         reading.unit = entry.get("unit") or "°C"
-        reading.route_conf = float(range_conf)
+        reading.range_conf = float(range_conf)
+        reading.add_channel(ChannelReading(
+            channel_id="temperature", quantity="temperature", value=reading.value,
+            unit=reading.unit, scale_id="temperature_scale", indicator_id="column_0",
+            is_primary=True, conf=reading.range_conf,
+        ))
         self._trace(trace, reading, timings)
         return reading
 

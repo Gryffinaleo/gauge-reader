@@ -17,8 +17,12 @@ logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
-_UNIT_MAP = {"mpa": "MPa", "kpa": "kPa", "bar": "bar"}
-_MAX_TEXT_LEN = 6
+_UNIT_MAP = {
+    "mpa": "MPa", "kpa": "kPa", "bar": "bar", "psi": "psi",
+    "kgf/cm²": "kgf/cm²", "°c": "°C", "°f": "°F", "%rh": "%RH",
+    "mm": "mm", "inch": "inch",
+}
+_MAX_TEXT_LEN = 12
 _MAX_VALUE = 1e4
 _TRANS = str.maketrans({
     "O": "0", "o": "0", "D": "0",
@@ -26,12 +30,6 @@ _TRANS = str.maketrans({
     "S": "5", "B": "8",
     " ": "", "'": "", "\\": "",
 })
-_RECOGNIZER: "CrnnRecognizer | None" = None
-_RECOGNIZER_KEY: tuple | None = None
-_TEXT_MODEL = None
-_TEXT_MODEL_KEY: tuple | None = None
-
-
 def _crnn_net_class():
     return crnn_net_class()
 
@@ -40,30 +38,19 @@ def _resolve(path: str | Path) -> Path:
     p = Path(path)
     return p if p.is_absolute() else _REPO_ROOT / p
 
-def _get_recognizer(cfg) -> CrnnRecognizer:
-    global _RECOGNIZER, _RECOGNIZER_KEY
-    weights = _resolve(cfg.get("stages.scale.weights"))
-    key = (weights, cfg.get("device"))
-    if _RECOGNIZER is None or _RECOGNIZER_KEY != key:
-        _RECOGNIZER = CrnnRecognizer(
-            weights,
-            device=cfg.get("device"),
-            input_height=cfg.get("stages.scale.input_height"),
-            input_width=cfg.get("stages.scale.input_width"),
-        )
-        _RECOGNIZER_KEY = key
-    return _RECOGNIZER
+def _get_recognizer(cfg, models):
+    return models.crnn(
+        cfg.get("stages.scale.weights"),
+        input_height=cfg.get("stages.scale.input_height"),
+        input_width=cfg.get("stages.scale.input_width"),
+    )
 
-def _get_text_model(cfg):
-    global _TEXT_MODEL, _TEXT_MODEL_KEY
-    from ultralytics import YOLO
-
-    weights = _resolve(cfg.get("stages.scale.text_weights"))
-    key = (weights, cfg.get("device"))
-    if _TEXT_MODEL is None or _TEXT_MODEL_KEY != key:
-        _TEXT_MODEL = YOLO(str(weights), task="detect")
-        _TEXT_MODEL_KEY = key
-    return _TEXT_MODEL
+def _get_text_model(cfg, models, imgsz: int):
+    return models.text(
+        cfg.get("stages.scale.text_weights"),
+        conf=float(cfg.get("stages.scale.text_conf")),
+        imgsz=int(imgsz),
+    )
 
 def _required_weights(cfg) -> list[Path]:
     weights = [_resolve(cfg.get("stages.scale.weights"))]
@@ -150,38 +137,22 @@ def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], l
         angles.append(theta)
     return patches, angles, ["value"] * len(patches)
 
-def _text_boxes(crop: np.ndarray, cfg, trace: dict | None = None) -> list[list[float]]:
-    """Run the text detector at every configured scale and merge the boxes.
-
-    The previous implementation stopped at the first non-empty scale; on real
-    gauges that scale often only sees the large printed brand text, which then
-    suppresses the higher scales that would find the numeric labels.
-    """
-    model = _get_text_model(cfg)
+def _text_boxes(crop: np.ndarray, cfg, models, trace: dict | None = None,
+                scales: list[float] | None = None, merge_all: bool | None = None) -> list[list[float]]:
+    """Run configured detector scales through the shared model registry."""
     base_imgsz = int(cfg.get("stages.scale.text_imgsz"))
-    scales = cfg.get("stages.scale.text_multi_scale") or [1.0]
+    scales = list(scales or cfg.get("stages.scale.text_multi_scale") or [1.0])
     if not str(cfg.get("stages.scale.text_weights", "")).lower().endswith(".pt"):
-        # ONNX exports have a fixed input size, so multi-scale retries are torch-only.
         scales = [1.0]
+    merge_all = bool(cfg.get("stages.scale.text_merge_all", False)) if merge_all is None else merge_all
     raw: list[list[float]] = []
-    merge_all = bool(cfg.get("stages.scale.text_merge_all", False))
     for factor in scales:
-        results = model.predict(
-            crop, device=cfg.get("device"),
-            conf=float(cfg.get("stages.scale.text_conf")),
-            imgsz=max(320, int(round(base_imgsz * float(factor)))),
-            verbose=False,
-        )
-        boxes = results[0].boxes
+        imgsz = max(320, int(round(base_imgsz * float(factor))))
+        boxes = _get_text_model(cfg, models, imgsz).predict(crop)
         if trace is not None:
-            trace.setdefault("boxes_per_scale", []).append(
-                {"factor": float(factor), "count": 0 if boxes is None else int(len(boxes))}
-            )
-        if boxes is None or len(boxes) == 0:
-            continue
-        for xyxy, conf in zip(boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy()):
-            raw.append([float(v) for v in xyxy] + [float(conf)])
-        if not merge_all:
+            trace.setdefault("boxes_per_scale", []).append({"factor": float(factor), "count": len(boxes)})
+        raw.extend(boxes)
+        if raw and not merge_all:
             break
     if not merge_all:
         if trace is not None:
@@ -196,12 +167,12 @@ def _text_boxes(crop: np.ndarray, cfg, trace: dict | None = None) -> list[list[f
         trace["boxes_merged"] = len(merged)
     return merged
 
-
-def _yolo_patches(crop: np.ndarray, geometry, cfg,
-                  trace: dict | None = None) -> tuple[list[np.ndarray], list[float], list[str]]:
+def _yolo_patches(crop: np.ndarray, geometry, cfg, models,
+                  trace: dict | None = None, scales: list[float] | None = None,
+                  merge_all: bool | None = None) -> tuple[list[np.ndarray], list[float], list[str]]:
     from gauge.stages.geometry import angle_of_point
 
-    boxes = _text_boxes(crop, cfg, trace)
+    boxes = _text_boxes(crop, cfg, models, trace=trace, scales=scales, merge_all=merge_all)
     height, width = crop.shape[:2]
     ring_in = float(cfg.get("stages.scale.text_ring_in", 0.35))
     ring_out = float(cfg.get("stages.scale.text_ring_out", 1.05))
@@ -223,7 +194,6 @@ def _yolo_patches(crop: np.ndarray, geometry, cfg,
         else:
             continue
         if kind == "value" and bh < min_height:
-            # Real labels are large; small spec/brand text is the main OCR garbage source.
             continue
         pad = max(1.0, bh * 0.12)
         tx1, ty1 = int(max(0, x1 - pad)), int(max(0, y1 - pad))
@@ -294,23 +264,15 @@ def _prune_value_outliers(marks: list[ScaleMark]) -> list[ScaleMark]:
     return kept if len(kept) >= 3 else marks
 
 
-def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
-                           trace: dict | None = None) -> tuple[list[ScaleMark], str | None]:
-    recognizer = _get_recognizer(cfg)
-    if cfg.get("stages.scale.detector", "yolo") == "yolo":
-        patches, angles, kinds = _yolo_patches(crop, geometry, cfg, trace=trace)
-    else:
-        patches, angles, kinds = _polar_patches(crop, geometry, cfg)
-    if trace is not None:
-        trace["patches"] = len(patches)
+def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry):
     if not patches:
         return [], None
-
-    min_conf = float(cfg.get("stages.scale.min_conf"))
+    recognizer = _get_recognizer(cfg, models)
     results = list(recognizer.recognize(patches))
+    min_conf = float(cfg.get("stages.scale.min_conf"))
     rotate_mode = str(cfg.get("stages.scale.text_rotate", "off")).lower()
     if rotate_mode == "auto":
-        retry: list[tuple[int, float]] = []
+        retry = []
         for index, (text, conf) in enumerate(results):
             normalized = _normalize_text(text.strip())
             expected = bool(_NUM_RE.match(normalized)) or _UNIT_MAP.get(normalized.lower()) is not None
@@ -324,7 +286,7 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
                 if _text_score(*alternative) > _text_score(*results[index]):
                     results[index] = alternative
 
-    candidates: list[tuple[str, float, float, str]] = []
+    candidates = []
     if trace is not None:
         trace["recognized"] = []
     for (text, conf), theta, kind in zip(results, angles, kinds):
@@ -332,7 +294,6 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
         if trace is not None:
             trace["recognized"].append({"text": text, "conf": round(conf, 3),
                                         "angle": round(theta, 1), "kind": kind})
-
     marks, unit = _parse_marks(candidates, min_conf)
     min_pairs = int(cfg.get("stages.calibration.min_pairs"))
     loose = float(cfg.get("stages.scale.min_conf_loose", min_conf))
@@ -342,21 +303,15 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
             marks, unit = loose_marks, unit or loose_unit
             if trace is not None:
                 trace["used_loose_conf"] = loose
-
     tol = _pairing_tol(
         geometry,
         [mark.angle_deg for mark in marks] if cfg.get("stages.scale.adaptive_pairing_tol", False) else None,
     )
     marks.sort(key=lambda mark: (-mark.conf, mark.angle_deg))
-    kept: list[ScaleMark] = []
+    kept = []
     for mark in marks:
         if all(abs(angle_diff_deg(mark.angle_deg, other.angle_deg)) > tol for other in kept):
             kept.append(mark)
-    if geometry.ticks:
-        for mark in kept:
-            nearest = min(geometry.ticks, key=lambda tick: abs(angle_diff_deg(mark.angle_deg, tick.angle_deg)))
-            if abs(angle_diff_deg(mark.angle_deg, nearest.angle_deg)) <= tol:
-                mark.angle_deg = nearest.angle_deg
     kept.sort(key=lambda mark: mark.angle_deg)
     if cfg.get("stages.scale.repair_decimal_shift", False):
         kept = _repair_decimal_shift(kept)
@@ -364,19 +319,50 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg,
         kept = _prune_value_outliers(kept)
     if trace is not None:
         trace["marks"] = [{"text": mark.text, "value": mark.value, "conf": round(mark.conf, 3),
-                           "angle": round(mark.angle_deg, 1)} for mark in kept]
+                           "angle": round(mark.angle_deg, 4)} for mark in kept]
         trace["unit"] = unit
     return kept, unit
 
-def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict,
+
+def _recognize_scale_marks(crop: np.ndarray, geometry, cfg, models,
+                           trace: dict | None = None) -> tuple[list[ScaleMark], str | None]:
+    detector = cfg.get("stages.scale.detector", "yolo")
+    merge_all = bool(cfg.get("stages.scale.text_merge_all", False))
+    configured = list(cfg.get("stages.scale.text_multi_scale") or [1.0])
+    initial = configured if merge_all else [min(configured, key=lambda value: abs(float(value) - 1.0))]
+    if detector == "yolo":
+        patches, angles, kinds = _yolo_patches(crop, geometry, cfg, models, trace=trace, scales=initial)
+    else:
+        patches, angles, kinds = _polar_patches(crop, geometry, cfg)
+    if trace is not None:
+        trace["patches"] = len(patches)
+    marks, unit = _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry)
+    min_pairs = int(cfg.get("stages.calibration.min_pairs"))
+    if detector == "yolo" and not merge_all and len(marks) < min_pairs and len(configured) > 1:
+        patches, angles, kinds = _yolo_patches(
+            crop, geometry, cfg, models, trace=trace, scales=configured, merge_all=True,
+        )
+        retry_marks, retry_unit = _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry)
+        if len(retry_marks) > len(marks):
+            marks, unit = retry_marks, unit or retry_unit
+        if trace is not None:
+            trace["retried_multi_scale"] = True
+            trace["patches"] = len(patches)
+    if geometry.ticks:
+        for mark in marks:
+            nearest = min(geometry.ticks, key=lambda tick: abs(angle_diff_deg(mark.angle_deg, tick.angle_deg)))
+            if abs(angle_diff_deg(mark.angle_deg, nearest.angle_deg)) <= _pairing_tol(geometry):
+                mark.angle_deg = nearest.angle_deg
+    return marks, unit
+
+def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict, models,
                      trace: dict | None = None) -> tuple[list[ScaleMark], str, str | None]:
-    """Return (marks, source, unit); source is "crnn", "registry" or "none"."""
+    """Return marks, source and unit using only the shared model registry."""
     mode = cfg.get("stages.calibration.scale_source")
     engine = cfg.get("stages.scale.engine")
     marks: list[ScaleMark] = []
     source = SOURCE_NONE
     unit = None
-
     if engine == SOURCE_CRNN and mode in ("auto", SOURCE_CRNN):
         missing = [path for path in _required_weights(cfg) if not path.exists()]
         if missing:
@@ -384,10 +370,9 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict,
                 raise FileNotFoundError(f"Weight not found：{missing[0]}")
             logger.info("Weight not found, changed to reference values: %s", missing[0])
         else:
-            marks, unit = _recognize_scale_marks(crop, geometry, cfg, trace=trace)
+            marks, unit = _recognize_scale_marks(crop, geometry, cfg, models, trace=trace)
             if marks:
                 source = SOURCE_CRNN
-
     if not marks and mode in ("auto", SOURCE_REGISTRY):
         entry = pick_entry(registry, cfg)
         if entry:

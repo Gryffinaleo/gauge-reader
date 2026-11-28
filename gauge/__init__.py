@@ -1,9 +1,8 @@
 """gauge-reader public API.
 
-Imports are lazy (PEP 562) so that ``import gauge.synth`` stays cheap and does not
-pull in the inference stack (PyYAML/OpenCV/torch). This matters for the synthetic
-data generator, which runs inside Blender's bundled Python where only numpy is
-available.
+Imports are lazy (PEP 562) so lightweight users do not pull in the complete
+training stack. Synthetic generation and Blender assets live in the independent
+``gauge-dataset`` project.
 """
 from __future__ import annotations
 

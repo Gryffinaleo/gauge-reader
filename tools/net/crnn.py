@@ -1,4 +1,4 @@
-"""CRNN character recognizer shared by the gauge and digital branches."""
+"""CRNN recognizer with explicit, backward-compatible checkpoint vocabularies."""
 from __future__ import annotations
 
 import cv2
@@ -6,14 +6,16 @@ import numpy as np
 
 from tools.net.vision import fit_strip
 
-CHARSET = "0123456789.-MPakbr"
-_NET_CLASS = None
+LEGACY_CHARSET = "0123456789.-MPakbr"
+_EXTRA_CHARS = "C°F%Rpsigfcm²/hHVuΩμn"
+CHARSET = LEGACY_CHARSET + "".join(dict.fromkeys(c for c in _EXTRA_CHARS if c not in LEGACY_CHARSET))
+_NET_CLASSES: dict[str, type] = {}
 
 
-def crnn_net_class():
-    global _NET_CLASS
-    if _NET_CLASS is not None:
-        return _NET_CLASS
+def crnn_net_class(charset: str = CHARSET):
+    """Return a network class whose CTC vocabulary is fixed to ``charset``."""
+    if charset in _NET_CLASSES:
+        return _NET_CLASSES[charset]
     import torch
     from torch import nn
 
@@ -28,7 +30,7 @@ def crnn_net_class():
                 nn.Conv2d(256, 512, 3, 1, 1), nn.BatchNorm2d(512), nn.ReLU(True), nn.MaxPool2d((2, 1), (2, 1)),
             )
             self.rnn = nn.LSTM(512, 256, num_layers=2, bidirectional=True, batch_first=True)
-            self.fc = nn.Linear(512, len(CHARSET) + 1)
+            self.fc = nn.Linear(512, len(charset) + 1)
 
         def forward(self, x):
             x = self.features(x)
@@ -36,8 +38,8 @@ def crnn_net_class():
             x, _ = self.rnn(x)
             return self.fc(x)
 
-    _NET_CLASS = CrnnNet
-    return _NET_CLASS
+    _NET_CLASSES[charset] = CrnnNet
+    return CrnnNet
 
 
 class CrnnRecognizer:
@@ -48,6 +50,7 @@ class CrnnRecognizer:
         self.device = device
         self.input_height = int(input_height)
         self.input_width = int(input_width)
+        self.charset = CHARSET
         self._net = None
         self._torch = None
 
@@ -56,15 +59,29 @@ class CrnnRecognizer:
             return self._net
         import torch
 
-        state = torch.load(self.weights, map_location="cpu")
-        expected = len(CHARSET) + 1
+        checkpoint = torch.load(self.weights, map_location="cpu")
+        if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+            state = checkpoint["state_dict"]
+            metadata_charset = checkpoint.get("charset")
+        else:
+            state = checkpoint
+            metadata_charset = None
         fc_weight = state.get("fc.weight") if isinstance(state, dict) else None
-        if fc_weight is not None and int(fc_weight.shape[0]) != expected:
+        rows = int(fc_weight.shape[0]) if fc_weight is not None else None
+        if metadata_charset:
+            if rows is not None and rows != len(metadata_charset) + 1:
+                raise RuntimeError("CRNN checkpoint charset metadata does not match its output layer")
+            self.charset = str(metadata_charset)
+        elif rows == len(LEGACY_CHARSET) + 1:
+            self.charset = LEGACY_CHARSET
+        elif rows == len(CHARSET) + 1:
+            self.charset = CHARSET
+        else:
             raise RuntimeError(
-                f"CRNN checkpoint charset mismatch: fc rows={fc_weight.shape[0]}, "
-                f"expected {expected}; retrain with the current charset ({CHARSET})"
+                f"CRNN checkpoint has no charset metadata and an unknown output size: {rows}; "
+                "use a checkpoint trained with an explicit charset"
             )
-        net = crnn_net_class()()
+        net = crnn_net_class(self.charset)()
         net.load_state_dict(state)
         net.to(self.device).eval()
         self._net, self._torch = net, torch
@@ -75,19 +92,19 @@ class CrnnRecognizer:
             return []
         net = self._ensure_net()
         torch = self._torch
-        batch = torch.from_numpy(np.stack([self._preprocess(p) for p in patches]))[:, None]
+        batch = torch.from_numpy(np.stack([self._preprocess(patch) for patch in patches]))[:, None]
         with torch.no_grad():
             probs = net(batch.to(self.device)).softmax(dim=2)
-        best, idx = probs.max(dim=2)
+        best, indices = probs.max(dim=2)
         out = []
-        for n in range(len(patches)):
-            chars, confs, prev = [], [], -1
-            for t in range(idx.shape[1]):
-                k = int(idx[n, t])
-                if k and k != prev:
-                    chars.append(CHARSET[k - 1])
-                    confs.append(float(best[n, t]))
-                prev = k
+        for row in range(len(patches)):
+            chars, confs, previous = [], [], -1
+            for column in range(indices.shape[1]):
+                index = int(indices[row, column])
+                if index and index != previous:
+                    chars.append(self.charset[index - 1])
+                    confs.append(float(best[row, column]))
+                previous = index
             out.append(("".join(chars), float(np.mean(confs)) if confs else 0.0))
         return out
 

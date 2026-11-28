@@ -26,7 +26,7 @@ def _elapsed_ms(started: float) -> float:
 class LegacyAnalogRouter:
     """Compatibility path when the three-class router is disabled."""
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, models=None):
         self.cfg = cfg
         from gauge.stages.detect import DialDetector, HoughDetector
 
@@ -42,6 +42,7 @@ class LegacyAnalogRouter:
                 imgsz=cfg.get("stages.detect.imgsz", 640),
                 obb_conf=cfg.get("stages.obb.conf"),
                 obb_imgsz=cfg.get("stages.obb.imgsz"),
+                models=models,
             )
 
     def detect(self, image):
@@ -67,6 +68,51 @@ class GaugeReadingPipeline:
             MERCURY: ThermometerReader(),
         }
         self.ctx = BranchContext(self.cfg, self.models, self.registry)
+        self._prepared = False
+
+    def prepare(self, warmup: bool = False) -> None:
+        """Preload the active branches once; safe to call before a video loop."""
+        if self._prepared:
+            return
+        specs = []
+        active_types = {ANALOG} if isinstance(self.router, LegacyAnalogRouter) else set(self.branches)
+        if isinstance(self.router, LegacyAnalogRouter):
+            specs.append({"kind": "detector", "weights": self.cfg.get("stages.detect.weights"),
+                          "imgsz": self.cfg.get("stages.detect.imgsz", 64)})
+        else:
+            specs.append({"kind": "detector", "weights": self.cfg.get("stages.router.weights"),
+                          "imgsz": self.cfg.get("stages.router.imgsz", 64)})
+        if ANALOG in active_types:
+            if self.cfg.get("variant") == "pose":
+                specs.append({"kind": "pose", "weights": self.cfg.get("stages.pose.weights"),
+                              "imgsz": self.cfg.get("stages.pose.imgsz", 64)})
+            else:
+                specs.append({"kind": "obb", "weights": self.cfg.get("stages.obb.weights"),
+                              "imgsz": self.cfg.get("stages.obb.imgsz", 64)})
+            specs.extend([
+                {"kind": "text", "weights": self.cfg.get("stages.scale.text_weights"),
+                 "imgsz": self.cfg.get("stages.scale.text_imgsz", 64)},
+                {"kind": "crnn", "weights": self.cfg.get("stages.scale.weights"),
+                 "input_height": self.cfg.get("stages.scale.input_height", 32),
+                 "input_width": self.cfg.get("stages.scale.input_width", 128)},
+            ])
+        if DIGITAL in active_types:
+            specs.extend([
+                {"kind": "pose", "weights": self.cfg.get("stages.digital.screen.weights"),
+                 "imgsz": self.cfg.get("stages.digital.screen.imgsz", 64)},
+                {"kind": "crnn", "weights": self.cfg.get("stages.digital.crnn.weights"),
+                 "input_height": self.cfg.get("stages.digital.crnn.input_height", 32),
+                 "input_width": self.cfg.get("stages.digital.crnn.input_width", 128)},
+                {"kind": "classifier", "weights": self.cfg.get("stages.digital.unit.weights")},
+            ])
+        if MERCURY in active_types:
+            specs.extend([
+                {"kind": "pose", "weights": self.cfg.get("stages.thermometer.thermo_pose.weights"),
+                 "imgsz": self.cfg.get("stages.thermometer.thermo_pose.imgsz", 64)},
+                {"kind": "classifier", "weights": self.cfg.get("stages.thermometer.range.weights")},
+            ])
+        self.models.preload([spec for spec in specs if spec.get("weights")], warmup=warmup)
+        self._prepared = True
 
     def _build_router(self):
         method = self.cfg.get("stages.router.method", "yolo")
@@ -78,7 +124,7 @@ class GaugeReadingPipeline:
             if path.is_file():
                 return GaugeRouter(self.cfg, self.models)
             raise FileNotFoundError(f"router weights not found: {path}")
-        return LegacyAnalogRouter(self.cfg)
+        return LegacyAnalogRouter(self.cfg, models=self.models)
 
     def read_image_path(self, image_path, trace: dict | None = None) -> list[DialReading]:
         from gauge.core.imageio import imread_unicode

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from algorithm.base import BranchContext
-from gauge.core.types import ANALOG, DialDetection, DialReading
+from gauge.core.types import ANALOG, ChannelReading, DialDetection, DialReading
 from gauge.stages import calibration, geometry, pointer, scale
 from gauge.stages.pose import KEYPOINT_NAMES, geometry_from_keypoints, pointer_from_keypoints
 
@@ -100,7 +100,7 @@ class GaugeReader:
         scale_trace = {} if trace is not None else None
         t0 = time.perf_counter()
         marks, source, unit = scale.run_scale_labels(
-            crop, dial_geometry, ctx.cfg, ctx.registry, trace=scale_trace
+            crop, dial_geometry, ctx.cfg, ctx.registry, ctx.models, trace=scale_trace
         )
         timings["scale_ms"] = _elapsed_ms(t0)
         reading.scale_marks = marks
@@ -130,6 +130,11 @@ class GaugeReader:
         ):
             entry = ctx.registry.get(ctx.cfg.get("stages.registry.entry", "default"))
             reading.unit = entry.get("unit") if entry else None
+        reading.add_channel(ChannelReading(
+            channel_id="pressure_primary", quantity="pressure" if reading.unit in {"MPa", "kPa", "bar", "psi", "kgf/cm²"} else "unknown",
+            value=reading.value, unit=reading.unit, scale_id="scale_primary", indicator_id="pointer_0",
+            is_primary=True, conf=pointer_pose.conf,
+        ))
         self._trace(trace, reading, timings, dial_geometry, pointer_pose, scale_trace)
         return reading
 

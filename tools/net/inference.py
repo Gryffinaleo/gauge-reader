@@ -22,7 +22,7 @@ def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--crop-mode", action="store_true",
                         help="inputs are already cropped dial images; skip S0 detection")
     parser.add_argument("--gauge-type", default=None,
-                        choices=("analog_dial", "digital_display", "mercury_thermometer"),
+                        choices=("analog_pointer", "digital_display", "liquid_column"),
                         help="override type in crop mode; otherwise the router decides")
     parser.set_defaults(func=run_inference)
 
@@ -49,6 +49,9 @@ def reading_row(name: str, idx: int, reading) -> dict:
         "pointer_angle_deg": None if reading.pointer is None else round(reading.pointer.angle_deg, 2),
         "scale_source": None if reading.calibration is None else reading.calibration.source,
         "n_scale_marks": len([mark for mark in reading.scale_marks if mark.value is not None]),
+        "unit_conf": reading.unit_conf,
+        "range_conf": reading.range_conf,
+        "channels": json.dumps([dict(vars(channel)) for channel in reading.channels], ensure_ascii=False),
     }
 
 
@@ -104,6 +107,9 @@ def run_inference(args: argparse.Namespace) -> None:
                 "display_conf": reading.display_conf,
                 "column_top": reading.column_top,
                 "column_fraction": reading.column_fraction,
+                "unit_conf": reading.unit_conf,
+                "range_conf": reading.range_conf,
+                "channels": [dict(vars(channel)) for channel in reading.channels],
                 "scale_source": reading.calibration.source if reading.calibration is not None else None,
                 "scale_marks": [
                     {"angle_deg": mark.angle_deg, "value": mark.value, "text": mark.text,

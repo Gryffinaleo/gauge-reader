@@ -35,7 +35,7 @@ stages:
     imgsz: 1280
     iou: 0.5
     max_det: 30
-    names: [analog_dial, digital_display, mercury_thermometer]
+    names: [analog_pointer, digital_display, liquid_column]
 
   digital:              # digital branch; missing weights reject, never run analog
     screen:
@@ -49,7 +49,7 @@ stages:
       min_conf: 0.0
     unit:
       weights: outputs/train/digital/unit/weights/best.pt
-      classes: dataset/export/digital/unit/classes.json
+      classes: ${GAUGE_DATASET_ROOT}/data/export/digital/unit/classes.json
       required: false
 
   thermometer:          # thermometer branch; column pose + range classifier
@@ -59,7 +59,7 @@ stages:
       imgsz: 1280
     range:
       weights: outputs/train/thermometer/range/weights/best.pt
-      classes: dataset/export/thermometer/range/classes.json
+      classes: ${GAUGE_DATASET_ROOT}/data/export/thermometer/range/classes.json
     column_margin: 0.02
 
   detect:               # S0: yolo (table dial detection) | hough

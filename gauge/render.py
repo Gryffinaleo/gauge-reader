@@ -65,7 +65,7 @@ def render_dial_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
 
 def render_reading_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
     """Type-aware single-dial visualisation for CLI/notebook use."""
-    if reading.branch in (None, "gauge") or reading.gauge_type in (None, "analog_dial"):
+    if reading.branch in (None, "gauge") or reading.gauge_type in (None, "analog_pointer"):
         return render_dial_result(crop, reading)
     out = crop.copy()
     if reading.display_text:

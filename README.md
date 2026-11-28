@@ -1,216 +1,110 @@
-<p align="center">
-  <strong>多表型智能读数系统</strong><br />
-</p>
+# 多表型智能读数系统
 
-<p align="center">
-  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License" /></a>
-  <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python" />
-  <img src="https://img.shields.io/badge/PyTorch-XPU-EE4C2C.svg" alt="PyTorch XPU" />
-  <img src="https://img.shields.io/badge/Ultralytics-YOLO26-111F68.svg" alt="YOLO26" />
-</p>
+`gauge-reader` 负责模型训练、验证、推理、诊断和评测。合成数据生成、Blender 资产和标签导出已拆分到独立项目 `gauge-dataset`。
 
-<p align="center">
-  <a href="../../README.md">🇺🇸</a> ·
-  <strong>🇨🇳</strong>
-</p>
+读数路由使用三种算法类型：
 
-`gauge-reader`是一个多表型智能读数系统：S0 路由识别指针压力表、数显表和水银温度计，再由独立的多阶段分支完成读数。项目同时可实现表盘合成数据生成、模型训练和本地推理；GUI 保持独立，不在本次改造范围内。
+- `analog_pointer`：指针式仪表；
+- `digital_display`：数显仪表；
+- `liquid_column`：液柱温度计。
 
-## 环境构建
+设备语义（压力表、温湿度表、数显表等）不再与算法路由混为同一字段。
 
-推荐采用miniconda进行虚拟环境构建：
+## 环境
 
-```bash
-wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
-bash Miniconda3-latest-Linux-x86_64.sh
-conda create -n gauge-reader python=3.10
-# if using Intel XPU
-pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/xpu
-# make share your Intel XPU available
-python -c "import torch; print(torch.version.xpu); print(torch.xpu.is_available())"
-
-# if using NVIDIA GPU
-# 1. check whether cuda is installed
-nvidia-smi
-nvcc -V
-# 2. install pytorch which matchs your actual cuda version
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/<your-cuda-version>
-# 3. make share your NVIDIA GPU available
-python -c "import torch; print(torch.version.cuda); print(torch.cuda.is_available())"
-```
-
-正常输出后，安装其他依赖项：
+推荐 Python 3.10 和独立 Conda 环境。根据本机选择 CPU、CUDA 或 XPU 版本的 PyTorch，然后安装：
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## 使用参考
+## 数据工程边界
 
-### 1. 校验模型权重
-
-训练前需要校验权重文件的SHA256。
+数据项目默认位置由环境变量指定，不在代码中写死绝对路径：
 
 ```bash
-python main.py verify weights/yolo26n.pt <sha256 from hugging face>
+# Git Bash
+export GAUGE_DATASET_ROOT=/e/tasks/gauge-dataset
+
+# PowerShell
+$env:GAUGE_DATASET_ROOT = "E:\tasks\gauge-dataset"
 ```
 
-### 2. 获取数据
-
-采用合成数据集，通过`build_dataset.sh`构建，支持Docker、WSL container及blender headless。生成器支持四种表型组合模式（`--mode`）：
-
-| 模式 | 内容 |
-|---|---|
-| `gauge` | 指针式压力表（默认） |
-| `digital` | 数显表 |
-| `thermometer` | 水银温度计 |
-| `multi` | 随机 1～3 类、随机槽位（三类中任意非空子集） |
-
-表型配比与布局在 `configs/synth.json` / `configs/synth_assets.json` 中配置：
+在该项目中生成并导出数据：
 
 ```bash
-# 建议在wslc运行前，将wslc的默认容器存储地址进行修改
-# 参考https://learn.microsoft.com/en-us/windows/wsl/wsl-container-settings
-
-bash build_dataset.sh --count 200 --mode gauge
-bash build_dataset.sh --count 200 --mode digital
-bash build_dataset.sh --count 200 --mode thermometer
-bash build_dataset.sh --count 200 --mode multi --engine blender --device optix
-python gauge/synth/validate.py --dataset dataset/synth-multi
+cd /e/tasks/gauge-dataset
+bash build_dataset.sh --mode gauge --count 200
+python main.py export-labels --source data/raw/synth-gauge --out data/export/gauge
 ```
 
-每个模式写入独立目录：`dataset/synth-gauge`、`dataset/synth-digital`、`dataset/synth-thermometer`、`dataset/synth-multi`；目录内包含 `images/*.jpg` 和 `annotations/*.json`。
+`gauge-reader` 只消费文件，不导入 `gauge_dataset`。训练时可通过 `--data` 指定数据，也可使用 `configs/train.yaml` 中的 `${GAUGE_DATASET_ROOT}` 占位符。
 
-### 3. 导出训练标签
+> 原始标注已直接替换为 `instruments/channels/scales/indicators`，不提供旧原始 JSON 兼容层。旧导出的 YOLO/CRNN 数据和旧权重仍可用于回归。
 
-按数据集导出到独立根目录，避免不同模式混在一起：
-
-```bash
-python main.py export-labels --source dataset/synth-gauge --out dataset/export/gauge
-python main.py export-labels --source dataset/synth-digital --out dataset/export/digital
-python main.py export-labels --source dataset/synth-thermometer --out dataset/export/thermometer
-python main.py export-labels --source dataset/synth-multi --out dataset/export/multi
-```
-
-`multi` 现在随机生成 1～3 类，不再保证每张图三类齐全。S0 路由训练需要把四种 router 标签合并：
+## 训练与验证
 
 ```bash
-python main.py merge-router \
-  --source dataset/export/gauge/router \
-  --source dataset/export/digital/router \
-  --source dataset/export/thermometer/router \
-  --source dataset/export/multi/router \
-  --out dataset/export/router-all
-```
-
-| 格式 | 输出（以 `<dataset>` 为例） | 说明 |
-|---|---|---|
-| `detect` | `dataset/export/<dataset>/detect` | 整图表框，class=`gauge` |
-| `router` | `dataset/export/<dataset>/router` | 整图多类框：`analog_dial` / `digital_display` / `mercury_thermometer` |
-| `pose` | `dataset/export/<dataset>/pose` | crop 域，7 关键点 + `kpt_shape: [7,3]` |
-| `obb` | `dataset/export/<dataset>/obb` | crop 域，`scale` / `center` / `pointer` |
-| `text` | `dataset/export/<dataset>/text` | crop 域，刻度与单位文本框 |
-| `screen` | `dataset/export/digital/screen` | 数显屏 4 角点，`kpt_shape: [4,3]` |
-| `thermo_pose` | `dataset/export/thermometer/thermo_pose` | 液柱顶端 + 刻度两端点，`kpt_shape: [3,3]` |
-| `crnn` | `dataset/export/<dataset>/crnn` | 32×128 灰度条带；指针刻度文本 + 数显表屏幕数字 |
-
-`pose` / `obb` / `text` 只导出指针式压力表；`screen` 只导出数显表；`thermo_pose` 只导出温度计。单位分类数据单独导出：
-
-```bash
-python main.py export-classify --task unit \
-  --source dataset/synth-digital --out dataset/export/digital/unit
-python main.py export-classify --task range \
-  --source dataset/synth-thermometer --out dataset/export/thermometer/range
-```
-
-### 4. 训练与验证
-
-训练超参数仍来自 `configs/train.yaml`；命令行增加 `--dataset` 和 `--data`，用于选择数据集并决定输出目录：
-
-```bash
-# S0 表型路由：四个数据集合并后的 3 类检测器
 python main.py train --task router --dataset router-all \
-  --data dataset/export/router-all/router.yaml
+  --data "$GAUGE_DATASET_ROOT/data/export/router-all/router.yaml"
 
-# 指针式压力表：输出 outputs/train/gauge/{obb,detect,pose,text,crnn}
-python main.py train --task obb --dataset gauge --data dataset/export/gauge/obb.yaml
-python main.py train --task text --dataset gauge --data dataset/export/gauge/text.yaml
-python main.py train --task crnn --dataset gauge --data dataset/export/gauge/crnn
+python main.py train --task obb --dataset gauge \
+  --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
 
-# 数显表：屏幕角点 + 数字 CRNN + 单位分类
-python main.py train --task screen --dataset digital --data dataset/export/digital/screen.yaml
-python main.py train --task crnn --dataset digital --data dataset/export/digital/crnn
-python main.py train --task unit --dataset digital --data dataset/export/digital/unit
-
-# 水银温度计：液柱/刻度关键点 + 量程分类
-python main.py train --task thermo_pose --dataset thermometer --data dataset/export/thermometer/thermo_pose.yaml
-python main.py train --task range --dataset thermometer --data dataset/export/thermometer/range
-
-python main.py val --task router --dataset router-all --data dataset/export/router-all/router.yaml
-python main.py val --task obb --dataset gauge --data dataset/export/gauge/obb.yaml
-python main.py val --task crnn --dataset digital --data dataset/export/digital/crnn
+python main.py val --task obb --dataset gauge \
+  --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
 ```
 
-输出规则：`outputs/train/<dataset>/<task>`；验证输出 `outputs/val/<dataset>/<task>`。`--data` 也可以省略，此时使用 `configs/train.yaml` 的默认数据路径；如果 `--data` 是 `dataset/export/<dataset>/...`，数据集名也可自动推导。
+CRNN 数据集包含完整 `charset.txt`。新 checkpoint 保存字符集元数据；旧纯 `state_dict` 按输出层尺寸识别旧词汇。
 
-三条读数分支：
-
-| 类型 | 阶段 | 说明 |
-|---|---|---|
-| `analog_dial` | OBB/pose → geometry → pointer → text/CRNN → calibration | 保留原指针表闭环 |
-| `digital_display` | screen pose → 透视矫正 → CRNN 数字 → unit 分类 | 单位类别由数据动态生成，覆盖 kV/V/mV/μV、A/mA/μA、Ω/mΩ/μΩ、H/mH/μH/nH、F/mF/μF/nF、°C/°F 等 |
-| `mercury_thermometer` | thermo_pose → range 分类 → 线性映射 | 液柱顶端投影到刻度端点 |
-
-S0 候选框由 `router` 给出；`algorithm/` 中的 `gauge_reading.py`、`digital_reading.py`、`thermometer_reading.py` 独立处理，模型调用集中在 `tools/net`。
-
-
-### 5. 推理
-
-默认使用 obb 变体；切换算法只改 `configs/infer.yaml` 的 `variant`（`obb` / `pose` / `classical`），或复制一份配置文件用 `--config` 传入。
+## 推理
 
 ```bash
-# 主流程：S0 router 自动识别表型并分派
 python main.py infer --input data/full/clock --output outputs/run
-# 输入已经是裁剪后的表盘图；可显式指定表型
+
+# 输入已经是裁剪图
 python main.py infer --input data/crops --output outputs/run --crop-mode \
-  --gauge-type digital_display
+  --gauge-type analog_pointer
 ```
 
-`configs/infer.yaml` 中的 `stages.router`、`stages.digital`、`stages.thermometer` 分别配置路由和两条非指针分支的权重；缺少分支权重时该分支会返回明确拒绝，不会回退到指针表算法。
+`configs/infer.yaml` 支持 `obb`、`pose` 和 `classical` 变体。默认多分支配置需要对应训练权重；缺失权重会明确报错或拒绝，不会把其他表型静默当成压力表猜值。
 
-### 6. 图形界面
+输出包含主通道 `value`/`unit`、独立的路由/单位/量程置信度，以及 `channels`。双刻度压力表当前以可靠的主通道读数为默认结果；未经验证的次刻度不会被宣称为已支持。
+
+## 常驻流水线
+
+后续视频或摄像头循环必须复用同一个实例：
+
+```python
+from gauge.config import Config
+from gauge.pipeline import GaugeReadingPipeline
+
+pipeline = GaugeReadingPipeline(Config.load("configs/infer.yaml"))
+pipeline.prepare(warmup=True)
+# 对后续每一帧重复调用：pipeline.read_image(frame)
+```
+
+`prepare()` 只初始化当前可达分支；模型加载和预热均具有幂等性。摄像头采集、跟踪与时序滤波不在本阶段范围内。
+
+## 诊断与评测
 
 ```bash
-python gui/GUI.py
+python main.py diagnose --input data/full/clock --output outputs/diagnostics
+python main.py evaluate --dataset "$GAUGE_DATASET_ROOT/data/raw/synth-multi" \
+  --report outputs/eval/report.json
 ```
 
-## 工具目录
+评测读取主通道及其绑定刻度量程。只有检测框或 OBB 标签的实拍数据只能用于阶段指标，不能据此报告真实读数准确率。
+
+## 目录
 
 ```text
-algorithm/
-  pipeline.py            S0 router + 表型分派
-  gauge_reading.py       指针表分支
-  digital_reading.py     数显表分支
-  thermometer_reading.py 温度计分支
-tools/
-  data/      LabelMe 转换、训练标签导出、router 合并、unit/range 分类导出
-  synth/     合成数据的主机侧处理：表盘贴图清洗、光度退化
-  net/       模型封装、训练/验证/推理/评测/诊断/权重校验
-  notebook.py  notebook 共用的薄封装
+algorithm/       路由与独立读数分支
+gauge/core/      通用类型与几何工具
+gauge/stages/    检测、几何、指针、刻度、标定
+tools/net/       训练、推理、评测、诊断和模型封装
+configs/         训练与推理配置
+notebooks/       笔记本薄封装
 ```
 
-除输入、输出、配置文件和任务名外，命令行不再暴露超参数；实验参数统一放在 `configs/`，以保证命令可复现。
-
-## 关联项目
-
-- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)
-- [Blender](https://www.blender.org/)
-- [SyncG](https://github.com/SKYWOWDYH/SyncG)
-
-## 贡献
-
-欢迎提交 Issue 和 Pull Request，或者对合成数据集与模型进行优化改动，建议再fork和push时同时给出训练结果。
-
-## 开源协议
-
-[MIT](../../LICENSE)
+GUI 保持独立。权重与输出目录不纳入版本控制。
