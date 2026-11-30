@@ -1,24 +1,28 @@
-# Inference config: pipeline stages, selectable variants and the gauge-type table.
-# Runtime defaults live in gauge/config.py (single source of truth); this file
-# only overrides them. Select a variant with `variant:` here (default: obb) or
-# pass a different config file with --config.
-variant: obb            # obb | pose | classical
+# Runtime defaults live in gauge.config.DEFAULTS. Keep only selectors,
+# deployment paths and effective overrides in this file.
+variant: obb            # obb | obb_circle | pose | classical
 device: cpu             # cpu | cuda | xpu | GPU index
 
+# Diagnostics paths, when set, are relative to the repository root.
+diagnose:
+  profile: default      # default | real | real-aggressive
+  detect_labels: null   # optional YOLO detect label directory
+  gt_csv: null          # optional reading ground-truth CSV
+evaluation:
+  type: null            # analog_pointer | digital_display | liquid_column | null
+
 variants:
-  obb:                  # S1/S2 from yolo26n-obb ticks (ellipse/circle fit) + pointer OBB
+  obb:                  # OBB ticks with ellipse geometry
     stages:
       geometry: {method: ellipse_fit}
-      pointer: {method: obb_axis, min_conf: 0.2}
-  obb_circle:           # circle-only geometry, kept for A/B evaluation
+  obb_circle:           # OBB ticks with circle-only geometry for A/B evaluation
     stages:
       geometry: {method: circle_fit}
-      pointer: {method: obb_axis}
-  pose:                 # S1/S2 from yolo26n-pose keypoints (ellipse fit + tip/tail)
+  pose:                 # Pose keypoints with ellipse geometry and tip/tail pointer
     stages:
       geometry: {method: pose}
       pointer: {method: pose}
-  classical:            # no neural networks: Hough dial/geometry, registry scale
+  classical:            # No neural networks: Hough geometry and registry scale
     stages:
       router: {method: "off"}
       detect: {method: hough}
@@ -28,133 +32,35 @@ variants:
       calibration: {scale_source: registry}
 
 stages:
-  router:               # S0: three-class gauge-type detector (multi/router-all)
-    method: yolo        # yolo | off
+  router:
+    method: yolo
     weights: outputs/train/router-all/router/weights/best.pt
-    conf: 0.35
-    imgsz: 1280
-    iou: 0.5
-    max_det: 30
-    names: [analog_pointer, digital_display, liquid_column]
 
-  digital:              # digital branch; missing weights reject, never run analog
+  digital:
     screen:
       weights: outputs/train/digital/screen/weights/best.pt
-      conf: 0.25
-      imgsz: 1280
     crnn:
       weights: outputs/train/digital/crnn/best.pt
-      input_height: 32
-      input_width: 128
-      min_conf: 0.0
     unit:
       weights: outputs/train/digital/unit/weights/best.pt
       classes: ${GAUGE_DATASET_ROOT}/data/export/digital/unit/classes.json
-      required: false
 
-  thermometer:          # thermometer branch; column pose + range classifier
+  thermometer:
     thermo_pose:
       weights: outputs/train/thermometer/thermo_pose/weights/best.pt
-      conf: 0.25
-      imgsz: 1280
     range:
       weights: outputs/train/thermometer/range/weights/best.pt
       classes: ${GAUGE_DATASET_ROOT}/data/export/thermometer/range/classes.json
-    column_margin: 0.02
 
-  detect:               # S0: yolo (table dial detection) | hough
-    method: yolo
-    weights: outputs/train/detect/weights/best.pt
-    conf: 0.35           # raised: background circles are rejected by confidence + size filter
-    imgsz: 1280          # must match the training imgsz
-    imgsz_multi: null    # real-photo profile: [1280, 1536] merges boxes from several sizes
-    merge_iou: 0.6
-    hough_fallback: false  # real-photo profile: true runs the classical detector when yolo finds nothing
-    iou: 0.5
-    max_det: 30
-    min_ratio: 0.02      # dial side / image long side (real gauges are 0.10-0.45)
-    max_ratio: 0.80
-
-  obb:                  # S0 second stage: OBB classes scale / center / pointer (crop domain)
+  obb:
     weights: outputs/train/gauge/obb/weights/best.pt
-    conf: 0.25
-    imgsz: 1280         # must match the crop-domain training size
-
-  pose:                 # S1/S2 alternative: yolo26n-pose keypoints (crop domain)
+  pose:
     weights: outputs/train/gauge/pose/weights/best.pt
-    conf: 0.25
-    imgsz: 1280         # must match the crop-domain training size
-    geometry_fallback: true  # fall back to prior-circle/Hough geometry when keypoints fail
 
-  geometry:             # S1: ellipse_fit | circle_fit (OBB) | pose (keypoint ellipse) | hough
-    method: circle_fit   # base default keeps the standalone GUI compatible; variant "obb" uses ellipse_fit
-    ransac_thresh_ratio: 0.008   # threshold = clip(radius * ratio, min, max)
-    ransac_thresh_min_px: 1.5
-    ransac_thresh_max_px: 8.0
-    ellipse_min_ticks: 5
-    min_ticks: 3
-    iters: 500
-    prior_fallback: true  # crop-centre/radius prior circle, after ellipse/circle/Hough
+  # The base geometry keeps the standalone GUI compatible; variants override it.
+  geometry: {method: circle_fit}
+  pointer: {min_conf: 0.2}
 
-  pointer:              # S2: obb_axis | polar_projection | pose (keypoint tip/tail)
-    method: obb_axis
-    min_conf: 0.2
-
-  scale:                # S3: text box detection + CRNN recognition (value + unit)
-    engine: crnn             # crnn | none
-    detector: yolo           # yolo (text detector) | polar (ring unwrap)
+  scale:
     weights: outputs/train/gauge/crnn/best.pt
     text_weights: outputs/train/gauge/text/weights/best.pt
-    text_conf: 0.25
-    text_imgsz: 1280        # must match the crop-domain training size
-    text_multi_scale: [0.75, 1.0, 1.25]
-    text_merge_iou: 0.5     # boxes from all scales are merged (no early break)
-    text_merge_all: false   # real-photo profile: true; default keeps first non-empty scale
-    text_rotate: "off"      # real-photo profile: "auto" retries radially rotated CRNN patches
-    text_ring_in: 0.35
-    text_ring_out: 1.05
-    text_max_size_ratio: 0.40
-    text_min_height_ratio: 0.0  # real-photo profile: 0.16 drops small spec/brand text
-    unit_ring_in: 0.35     # real-photo profile: 0.10 adds the centre unit band
-    repair_decimal_shift: false  # real-photo profile: re-read 1.2-as-12 on decimal gauges
-    prune_outliers: false  # real-photo profile: drop gross OCR value outliers (12 vs 1.2)
-    adaptive_pairing_tol: false  # real-photo profile: derive dedupe tolerance from candidates
-    input_height: 32
-    input_width: 128
-    min_conf: 0.6
-    min_conf_loose: 0.30    # retry grade only when fewer than min_pairs marks were read
-    ring_in: 0.60            # polar detector only
-    ring_out: 0.82           # polar detector only
-
-  calibration:          # S4: RANSAC linear fit over recognised scale marks
-    scale_source: crnn       # auto | crnn | registry (crnn = reject rather than guess)
-    min_pairs: 3
-    max_residual_fs: 0.02    # residual limit as a fraction of full scale
-    min_span_ratio: 0.5
-    coverage_mode: "marks"   # real-photo profile: "ticks" measures coverage against tick span
-    enforce_uniform: true    # real-photo profile can relax this after label snapping
-    snap_values: false       # snap OCR labels onto their best arithmetic progression
-    ransac_iter: 200
-    pointer_margin_span: 0.15
-
-  registry:             # gauge-type table used when CRNN marks are unavailable
-    entry: default
-    entries:
-      default:
-        value_min: 0.0
-        value_max: 1.6
-        unit: MPa
-        start_angle_deg: 225.0
-        sweep_deg: 270.0
-      gauge_0_2p5:
-        value_min: 0.0
-        value_max: 2.5
-        unit: MPa
-        start_angle_deg: 225.0
-        sweep_deg: 270.0
-      gauge_0_10:
-        value_min: 0.0
-        value_max: 10.0
-        unit: MPa
-        start_angle_deg: 225.0
-        sweep_deg: 270.0

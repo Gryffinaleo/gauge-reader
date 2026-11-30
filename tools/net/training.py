@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+from tools.net.cli import add_training_data
+
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TRAIN_TASKS = (
     "detect", "obb", "pose", "text", "router", "crnn",
@@ -139,7 +141,7 @@ def _apply_options(base: argparse.Namespace, overrides: dict) -> argparse.Namesp
 
 
 def _dataset_name(args: argparse.Namespace) -> str | None:
-    """Resolve the dataset name from --dataset or a dataset/export/<name>/... path."""
+    """Resolve the output group from the Python dataset override or an export path."""
     explicit = getattr(args, "dataset", None)
     if explicit:
         return sanitize_model_name(str(explicit))
@@ -161,12 +163,27 @@ def _dataset_name(args: argparse.Namespace) -> str | None:
 def _training_layout(args: argparse.Namespace, defaults: dict):
     """Return (dataset, train_project, val_project, run_name)."""
     dataset = _dataset_name(args)
+    if not dataset and defaults.get("dataset"):
+        dataset = sanitize_model_name(str(defaults["dataset"]))
     project = repo_path(pick_option(getattr(args, "project", None), defaults, "project") or "outputs/train")
     val_project = repo_path(defaults.get("val_project") or "outputs/val")
     if dataset:
         return dataset, project / dataset, val_project / dataset, getattr(args, "name", None) or args.task
     name = getattr(args, "name", None) or defaults.get("name") or args.task
     return None, project, val_project, name
+
+
+def _validation_weights(args: argparse.Namespace, defaults: dict) -> Path:
+    if args.weights is not None:
+        return repo_path(args.weights)
+    if defaults.get("weights") is not None:
+        return repo_path(defaults["weights"])
+    dataset, project, _val_project, name = _training_layout(args, defaults)
+    if args.task == "crnn":
+        if dataset:
+            return project / "crnn" / "best.pt"
+        return repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
+    return project / name / "weights" / "best.pt"
 
 
 def _crnn_weights_out(args: argparse.Namespace, defaults: dict) -> Path:
@@ -191,37 +208,35 @@ def validate_task(task: str, **overrides):
 
 def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
     options = _training_options(args.task)
-    for key in ("config", "data", "dataset", "model", "name", "weights_out",
-                "weights", "project"):
+    for key in ("config", "data"):
         value = getattr(args, key, None)
         if value is not None:
             setattr(options, key, value)
     return options
 
 
-def _add_dataset_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--config", default=str(DEFAULT_TRAIN_CONFIG), help="training config YAML")
-    parser.add_argument("--data", default=None,
-                        help="task dataset YAML, or CRNN root directory")
-    parser.add_argument("--dataset", default=None,
-                        help="dataset name used for outputs/train/<dataset>/<task>")
+def _run_train_command(args: argparse.Namespace) -> int:
+    _train(_collect_cli_options(args))
+    return 0
+
+
+def _run_val_command(args: argparse.Namespace) -> int:
+    _validate(_collect_cli_options(args))
+    return 0
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("train", help="Train a YOLO / text / router / CRNN task")
     parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
-    _add_dataset_options(parser)
-    parser.add_argument("--model", default=None, help="override the task's base model")
-    parser.add_argument("--weights-out", default=None, help="override the CRNN checkpoint path")
-    parser.set_defaults(func=lambda args: _train(_collect_cli_options(args)))
+    add_training_data(parser)
+    parser.set_defaults(func=_run_train_command)
 
 
 def add_val_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("val", help="Validate a trained task")
     parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
-    _add_dataset_options(parser)
-    parser.add_argument("--weights", default=None, help="checkpoint override")
-    parser.set_defaults(func=lambda args: _validate(_collect_cli_options(args)))
+    add_training_data(parser)
+    parser.set_defaults(func=_run_val_command)
 
 
 def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
@@ -507,15 +522,7 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     from tools.net.crnn import crnn_net_class
 
     root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
-    if args.weights:
-        weights = repo_path(args.weights)
-    else:
-        dataset = _dataset_name(args)
-        if dataset:
-            project = repo_path(defaults.get("project") or "outputs/train")
-            weights = project / dataset / "crnn" / "best.pt"
-        else:
-            weights = repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
+    weights = _validation_weights(args, defaults)
     device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
     input_height = int(pick_option(args.input_height, defaults, "input_height") or 32)
     input_width = int(pick_option(args.input_width, defaults, "input_width") or 128)
@@ -579,13 +586,8 @@ def _classify_validate(args: argparse.Namespace, defaults: dict):
     from ultralytics import YOLO
 
     data_root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
-    dataset, _train_project, val_project, name = _training_layout(args, defaults)
-    if args.weights is not None:
-        weights = repo_path(args.weights)
-    elif dataset:
-        weights = repo_path(defaults.get("project") or "outputs/train") / dataset / name / "weights" / "best.pt"
-    else:
-        weights = repo_path(require_option(defaults.get("weights_out"), "tasks.<task>.weights_out"))
+    _dataset, _train_project, val_project, name = _training_layout(args, defaults)
+    weights = _validation_weights(args, defaults)
     if not weights.is_file():
         raise FileNotFoundError(f"Weight file not found: {weights}")
     model = YOLO(str(weights), task="classify")
@@ -698,16 +700,8 @@ def _validate(args: argparse.Namespace):
 
     device = pick_option(args.device, defaults, "device") or "cpu"
     data = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
-    dataset, _train_project, _val_project, val_name = _training_layout(args, defaults)
-    if args.weights is not None:
-        weights = repo_path(args.weights)
-    elif dataset:
-        weights = repo_path(defaults.get("project") or "outputs/train") / dataset / val_name / "weights" / "best.pt"
-    else:
-        task_name = defaults.get("name")
-        if not task_name:
-            raise SystemExit("task requires tasks.<task>.name in configs/train.yaml")
-        weights = repo_path(defaults.get("project") or "outputs/train") / task_name / "weights" / "best.pt"
+    _dataset, _train_project, _val_project, val_name = _training_layout(args, defaults)
+    weights = _validation_weights(args, defaults)
     if not weights.exists():
         raise FileNotFoundError(f"Weight file not found: {weights}")
     model = YOLO(str(weights))

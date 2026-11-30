@@ -45,15 +45,31 @@ python main.py export-labels --source data/raw/synth-gauge --out data/export/gau
 ## 训练与验证
 
 ```bash
-python main.py train --task router --dataset router-all \
+python main.py train --task router \
   --data "$GAUGE_DATASET_ROOT/data/export/router-all/router.yaml"
 
-python main.py train --task obb --dataset gauge \
+python main.py train --task obb \
   --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
 
-python main.py val --task obb --dataset gauge \
+python main.py val --task obb \
   --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
 ```
+
+训练和验证的公开参数仅为 `--task`、可选的 `--data` 和 `--config`，超参数、模型和权重均由 YAML 管理。notebook 的 `train_task`/`validate_task` Python 覆盖项保持不变。
+
+旧参数迁移如下；旧命令会明确报错，不支持隐藏别名或长选项缩写：
+
+| 旧参数 | 新方式 |
+| --- | --- |
+| `train --dataset` | 从 `--data` 的 `export/<name>` 路径推导，或设置 `tasks.<task>.dataset` |
+| `train --model` | `tasks.<task>.model` |
+| `train --weights-out` | `tasks.crnn.weights_out` |
+| `val --weights` | `tasks.<task>.weights` |
+| `diagnose --profile/--detect-labels/--gt-csv` | `configs/infer.yaml` 的 `diagnose.*` |
+| `evaluate --dataset/--report` | `evaluate --input/--output`，输出为目录 |
+| `evaluate --type` | `configs/infer.yaml` 的 `evaluation.type` |
+
+`configs/train.yaml` 默认以任务名作为运行名，并移除了未使用和重复的配置键。
 
 CRNN 数据集包含完整 `charset.txt`。新 checkpoint 保存字符集元数据；旧纯 `state_dict` 按输出层尺寸识别旧词汇。
 
@@ -67,7 +83,7 @@ python main.py infer --input data/crops --output outputs/run --crop-mode \
   --gauge-type analog_pointer
 ```
 
-`configs/infer.yaml` 支持 `obb`、`pose` 和 `classical` 变体。默认多分支配置需要对应训练权重；缺失权重会明确报错或拒绝，不会把其他表型静默当成压力表猜值。
+`configs/infer.yaml` 支持 `obb`、`pose` 和 `classical` 变体，只保留选择器、部署路径和有效覆盖；其余运行时默认值由 `gauge.config.DEFAULTS` 提供。默认多分支配置需要对应训练权重；缺失权重会明确报错或拒绝，不会把其他表型静默当成压力表猜值。
 
 输出包含主通道 `value`/`unit`、独立的路由/单位/量程置信度，以及 `channels`。双刻度压力表当前以可靠的主通道读数为默认结果；未经验证的次刻度不会被宣称为已支持。
 
@@ -90,9 +106,10 @@ pipeline.prepare(warmup=True)
 
 ```bash
 python main.py diagnose --input data/full/clock --output outputs/diagnostics
-python main.py evaluate --dataset "$GAUGE_DATASET_ROOT/data/raw/synth-multi" \
-  --report outputs/eval/report.json
+python main.py evaluate --input "$GAUGE_DATASET_ROOT/data/raw/synth-multi" --output outputs/eval
 ```
+
+诊断的 `profile`、`detect_labels`、`gt_csv` 和评测的 `type` 均在 `configs/infer.yaml` 中设置。诊断配置的相对路径以仓库根目录为基准；评测报告固定写入输出目录的 `report.json`。
 
 评测读取主通道及其绑定刻度量程。只有检测框或 OBB 标签的实拍数据只能用于阶段指标，不能据此报告真实读数准确率。
 

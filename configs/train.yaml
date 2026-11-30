@@ -1,6 +1,7 @@
 # Training config for `python main.py train` and `python main.py val`.
 # This file is the single source of truth for every training hyperparameter;
-# the CLI only selects the task, so an experiment is reproducible from this file.
+# the CLI only selects the task and optionally overrides data/config paths.
+# Task names are default run names; trainer mappings live in tools.net.training.
 # Run artifacts always go under `project` / `val_project`; the default Ultralytics
 # `runs/` directory is never used.
 device: cpu
@@ -19,67 +20,53 @@ tasks:
   detect:
     model: weights/yolo26n.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/detect.yaml
-    name: detect
     augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.4, hsv_v: 0.5}
 
   obb:
     model: weights/yolo26n-obb.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/obb.yaml
-    name: obb
     augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.3, hsv_v: 0.5}
 
   pose:
     model: weights/yolo26n-pose.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/pose.yaml
-    name: pose
     degrees: 30
     fliplr: 0.0
     augment: {scale: 0.6, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   text:
-    trainer: detect
     model: weights/yolo26n.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/text.yaml
-    name: text
     augment: {degrees: 180, fliplr: 0.0, scale: 0.7, translate: 0.15, perspective: 0.0005, mosaic: 0.5, close_mosaic: 10, erasing: 0.2, hsv_v: 0.5}
 
   router:
     model: weights/yolo26n.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/router-all/router.yaml
-    name: router
     augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.3, hsv_v: 0.5}
 
   screen:
-    trainer: pose
     model: weights/yolo26n-pose.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/digital/screen.yaml
-    name: screen
     degrees: 0
     fliplr: 0.0
     augment: {scale: 0.5, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   thermo_pose:
-    trainer: pose
     model: weights/yolo26n-pose.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/thermometer/thermo_pose.yaml
-    name: thermo_pose
     degrees: 10
     fliplr: 0.0
     augment: {scale: 0.5, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   unit:
-    trainer: classify
     model: weights/yolo26n-cls.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/digital/unit
-    name: unit
     epochs: 30
     batch: 64
 
   range:
-    trainer: classify
     model: weights/yolo26n-cls.pt
     data: ${GAUGE_DATASET_ROOT}/data/export/thermometer/range
-    name: range
     epochs: 30
     batch: 64
 

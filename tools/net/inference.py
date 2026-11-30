@@ -7,6 +7,8 @@ import json
 import time
 from pathlib import Path
 
+from tools.net.cli import add_config, add_input, add_output
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -16,9 +18,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("infer", help="Read gauge values from images")
-    parser.add_argument("--input", required=True, help="image file or directory")
-    parser.add_argument("--output", default=None, help="output directory (default: outputs/run)")
-    parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
+    add_input(parser, "image file or directory")
+    add_output(parser)
+    add_config(parser)
     parser.add_argument("--crop-mode", action="store_true",
                         help="inputs are already cropped dial images; skip S0 detection")
     parser.add_argument("--gauge-type", default=None,

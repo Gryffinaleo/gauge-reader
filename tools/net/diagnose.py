@@ -20,6 +20,7 @@ from gauge.config import Config
 from gauge.core.imageio import imread_unicode
 from gauge.pipeline import GaugeReadingPipeline
 from gauge.render import render_image_result
+from tools.net.cli import add_config, add_input, add_output
 from tools.net.inference import collect_images, reading_row
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -29,16 +30,29 @@ _SAVE_FAILURES = 20
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("diagnose", help="Attribute pipeline rejections to S0/S1/S2/S3/S4")
-    parser.add_argument("--input", required=True, help="image file or directory")
-    parser.add_argument("--output", default=str(_DEFAULT_OUTPUT), help="report directory")
-    parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
-    parser.add_argument("--profile", choices=("default", "real", "real-aggressive"), default="default",
-                        help="real applies the measured real-photo config overrides")
-    parser.add_argument("--detect-labels", default=None,
-                        help="YOLO detect label directory for S0 recall/precision")
-    parser.add_argument("--gt-csv", default=None,
-                        help="ground-truth CSV: file,dial,bbox,value,unit[,range_min,range_max]")
+    add_input(parser, "image file or directory")
+    add_output(parser)
+    add_config(parser)
     parser.set_defaults(func=run_diagnosis)
+
+
+def _diagnosis_settings(cfg) -> tuple[str, Path | None, Path | None]:
+    profile = cfg.get("diagnose.profile", "default")
+    choices = ("default", "real", "real-aggressive")
+    if profile not in choices:
+        raise SystemExit(f"diagnose.profile must be one of {choices}, got {profile!r}")
+
+    def resolve(value) -> Path | None:
+        if value is None:
+            return None
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else _REPO_ROOT / path
+
+    return (
+        profile,
+        resolve(cfg.get("diagnose.detect_labels")),
+        resolve(cfg.get("diagnose.gt_csv")),
+    )
 
 
 def _apply_profile(cfg: Config, profile: str) -> Config:
@@ -163,20 +177,20 @@ def _annotate(image: np.ndarray, readings: list, highlighted: int | None = None)
 
 def run_diagnosis(args: argparse.Namespace) -> None:
     cfg = Config.load(args.config)
-    cfg = _apply_profile(cfg, args.profile)
+    profile, detect_labels, gt_csv = _diagnosis_settings(cfg)
+    cfg = _apply_profile(cfg, profile)
     pipeline = GaugeReadingPipeline(cfg)
     input_path = Path(args.input)
     images = collect_images(input_path)
     if not images:
         raise SystemExit(f"no images found: {input_path}")
 
-    output = Path(args.output)
+    output = Path(args.output) if args.output else _DEFAULT_OUTPUT
     output.mkdir(parents=True, exist_ok=True)
     failures_dir = output / "failures"
     failures_dir.mkdir(exist_ok=True)
 
-    detect_labels = Path(args.detect_labels) if args.detect_labels else None
-    gt_rows = _load_gt_rows(Path(args.gt_csv) if args.gt_csv else None)
+    gt_rows = _load_gt_rows(gt_csv)
     dial_rows: list[dict] = []
     stage_counts: Counter = Counter()
     reason_counts: Counter = Counter()

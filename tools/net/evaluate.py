@@ -16,6 +16,7 @@ import numpy as np
 
 from gauge.core.imageio import imread_unicode
 from gauge.core.types import ObbBox
+from tools.net.cli import add_config, add_input, add_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SYNTH = _REPO_ROOT / "dataset" / "synth-multi"
@@ -25,12 +26,18 @@ DEFAULT_REAL_CROPS = _REPO_ROOT / "references" / "realcam-data" / "crops"
 
 def add_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("evaluate", help="Evaluate S0..S4 on synthetic and real stage data")
-    parser.add_argument("--config", default=None, help="inference config (default: configs/infer.yaml)")
-    parser.add_argument("--dataset", default=None, help="canonical synthetic dataset root from gauge-dataset")
-    parser.add_argument("--type", default=None,
-                        choices=("analog_pointer", "digital_display", "liquid_column"))
-    parser.add_argument("--report", default="outputs/eval/report.json", help="JSON report output")
+    add_input(parser, "canonical synthetic dataset root")
+    add_output(parser)
+    add_config(parser)
     parser.set_defaults(func=run_evaluation)
+
+
+def _evaluation_type(cfg) -> str | None:
+    kind = cfg.get("evaluation.type")
+    choices = ("analog_pointer", "digital_display", "liquid_column")
+    if kind is not None and kind not in choices:
+        raise SystemExit(f"evaluation.type must be one of {choices} or null, got {kind!r}")
+    return kind
 
 
 def _iou(a: np.ndarray, b: np.ndarray) -> float:
@@ -353,6 +360,7 @@ def run_evaluation(args: argparse.Namespace) -> None:
     from gauge.pipeline import GaugeReadingPipeline
 
     cfg = Config.load(args.config)
+    gauge_type = _evaluation_type(cfg)
     pipeline = GaugeReadingPipeline(cfg)
     report = {
         "config": args.config or "configs/infer.yaml",
@@ -362,12 +370,10 @@ def run_evaluation(args: argparse.Namespace) -> None:
         "real_full": None,
         "real_crops": None,
     }
-    if not args.dataset:
-        raise SystemExit("evaluate requires --dataset pointing to a gauge-dataset canonical output")
-    dataset = Path(args.dataset)
-    report["synth"] = evaluate_synth(pipeline, dataset, "val", gauge_type=args.type)
+    dataset = Path(args.input)
+    report["synth"] = evaluate_synth(pipeline, dataset, "val", gauge_type=gauge_type)
     print(f"[synth] {json.dumps(report['synth'], ensure_ascii=False)}")
-    report["synth_ood"] = evaluate_synth(pipeline, dataset, "ood", gauge_type=args.type)
+    report["synth_ood"] = evaluate_synth(pipeline, dataset, "ood", gauge_type=gauge_type)
     print(f"[synth_ood] {json.dumps(report['synth_ood'], ensure_ascii=False)}")
     if DEFAULT_REAL_FULL.is_dir():
         report["real_full"] = _eval_real_full(pipeline, DEFAULT_REAL_FULL)
@@ -375,7 +381,8 @@ def run_evaluation(args: argparse.Namespace) -> None:
     if DEFAULT_REAL_CROPS.is_dir():
         report["real_crops"] = _eval_real_crops(pipeline, cfg, DEFAULT_REAL_CROPS)
         print(f"[real_crops] {json.dumps(report['real_crops'], ensure_ascii=False)}")
-    report_path = Path(args.report)
-    report_path.parent.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(args.output) if args.output else _REPO_ROOT / "outputs" / "eval"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report_path = out_dir / "report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"report -> {report_path.resolve()}")
