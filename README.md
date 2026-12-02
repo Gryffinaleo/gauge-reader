@@ -1,14 +1,19 @@
 # 多表型智能读数系统
 
-`gauge-reader` 负责模型训练、验证、推理、诊断和评测。合成数据生成、Blender 资产和标签导出已拆分到独立项目 `gauge-dataset`。
+`gauge-reader` 通过单一 `main.py` 入口完成数据准备、全部网络训练与验证、多阶段推理、诊断和评测。合成数据生成与 Blender 资产属于独立项目；本仓库只读取 canonical JSON 和已导出的 YOLO/CRNN 文件，不导入 `gauge_dataset`。
 
-读数路由使用三种算法类型：
+## 表型与算法
 
-- `analog_pointer`：指针式仪表；
-- `digital_display`：数显仪表；
-- `liquid_column`：液柱温度计。
+系统区分六种具体表型：
 
-设备语义（压力表、温湿度表、数显表等）不再与算法路由混为同一字段。
+- `pressure_gauge`：压力表；
+- `digital_multimeter`：数显万用表；
+- `liquid_thermometer`：液柱温度计；
+- `round_hygro`：圆形共轴温湿度表；
+- `circular_hygro`：圆形子盘温湿度表；
+- `digital_indicator`：数字指示仪。
+
+表型路由后仍只有三种读数算法：`analog_pointer`、`digital_display`、`liquid_column`。输出同时保留 `phenotype`、canonical `instrument_class` 和算法字段 `gauge_type`，不会把设备语义与算法混为一谈。
 
 ## 环境
 
@@ -18,78 +23,105 @@
 pip install -r requirements.txt
 ```
 
-## 数据工程边界
+设备、轮次、增强和其他超参数分别在 `configs/train.yaml`、`configs/infer.yaml` 中管理；远程 NVIDIA GPU 可将两个文件的 `device` 改为 `cuda`，无需新增命令参数。
 
-数据项目默认位置由环境变量指定，不在代码中写死绝对路径：
+## 数据布局
 
-```bash
-# Git Bash
-export GAUGE_DATASET_ROOT=/e/tasks/gauge-dataset
+默认读取仓库内的 `dataset`，与远程 Multi-SynthG 符号链接布局一致：
 
-# PowerShell
-$env:GAUGE_DATASET_ROOT = "E:\tasks\gauge-dataset"
+```text
+dataset/
+├── raw/<mode>/{images,annotations}
+└── export/<mode>/{detect,pose,obb,text,router,screen,thermo_pose,crnn}
 ```
 
-在该项目中生成并导出数据：
+支持 `gauge`、`digital`、`thermo`、`round_hygro`、`circular_hygro`、`digital_indicator`、`multi` 七种 mode。设置 `GAUGE_DATASET_ROOT` 时可指向该数据根，也兼容旧 gauge-dataset 的 `data/raw`、`data/export` 布局。
+
+`train` 会在内部生成缺少的六表型、区域、裁剪域 pose 和 unit/range 分类标签，并合并适用的原生数据。派生文件仅写入 `outputs/datasets/multi-synthg/`，不会修改原始数据或重新执行原生导出器；无需单独运行 `prepare`、`merge-router` 或 `export-classify`。
+
+## 全部训练与验证
 
 ```bash
-cd /e/tasks/gauge-dataset
-bash build_dataset.sh --mode gauge --count 200
-python main.py export-labels --source data/raw/synth-gauge --out data/export/gauge
+python main.py train
+python main.py val
 ```
 
-`gauge-reader` 只消费文件，不导入 `gauge_dataset`。训练时可通过 `--data` 指定数据，也可使用 `configs/train.yaml` 中的 `${GAUGE_DATASET_ROOT}` 占位符。
+这两条命令覆盖 11 个训练任务：
 
-> 原始标注已直接替换为 `instruments/channels/scales/indicators`，不提供旧原始 JSON 兼容层。旧导出的 YOLO/CRNN 数据和旧权重仍可用于回归。
-
-## 训练与验证
-
-```bash
-python main.py train --task router \
-  --data "$GAUGE_DATASET_ROOT/data/export/router-all/router.yaml"
-
-python main.py train --task obb \
-  --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
-
-python main.py val --task obb \
-  --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
-```
-
-训练和验证的公开参数仅为 `--task`、可选的 `--data` 和 `--config`，超参数、模型和权重均由 YAML 管理。notebook 的 `train_task`/`validate_task` Python 覆盖项保持不变。
-
-旧参数迁移如下；旧命令会明确报错，不支持隐藏别名或长选项缩写：
-
-| 旧参数 | 新方式 |
+| 任务 | 作用 |
 | --- | --- |
-| `train --dataset` | 从 `--data` 的 `export/<name>` 路径推导，或设置 `tasks.<task>.dataset` |
-| `train --model` | `tasks.<task>.model` |
-| `train --weights-out` | `tasks.crnn.weights_out` |
-| `val --weights` | `tasks.<task>.weights` |
-| `diagnose --profile/--detect-labels/--gt-csv` | `configs/infer.yaml` 的 `diagnose.*` |
-| `evaluate --dataset/--report` | `evaluate --input/--output`，输出为目录 |
-| `evaluate --type` | `configs/infer.yaml` 的 `evaluation.type` |
+| `detect` | 通用整表检测，兼容旧分支 |
+| `router` | 六表型整图检测与三算法路由 |
+| `region` | 压力、温度、湿度区域定位 |
+| `obb` / `pose` | 区域刻度、中心和指针几何 |
+| `text` | 模拟表数值与单位文本检测 |
+| `screen` | 两类数显设备屏幕四点定位 |
+| `thermo_pose` | 液柱顶点与量程端点定位 |
+| `crnn` | 全字符集数值和单位识别，两个分支共享 |
+| `unit` / `range` | 数显单位与液柱量程分类 |
 
-`configs/train.yaml` 默认以任务名作为运行名，并移除了未使用和重复的配置键。
-
-CRNN 数据集包含完整 `charset.txt`。新 checkpoint 保存字符集元数据；旧纯 `state_dict` 按输出层尺寸识别旧词汇。
-
-## 推理
+单任务调试仍使用同一入口：
 
 ```bash
-python main.py infer --input data/full/clock --output outputs/run
-
-# 输入已经是裁剪图
-python main.py infer --input data/crops --output outputs/run --crop-mode \
-  --gauge-type analog_pointer
+python main.py train --task router
+python main.py val --task obb
+python main.py train --task crnn --data /path/to/crnn
 ```
 
-`configs/infer.yaml` 支持 `obb`、`pose` 和 `classical` 变体，只保留选择器、部署路径和有效覆盖；其余运行时默认值由 `gauge.config.DEFAULTS` 提供。默认多分支配置需要对应训练权重；缺失权重会明确报错或拒绝，不会把其他表型静默当成压力表猜值。
+`train/val` 仅有可选的 `--task`、`--data`、`--config`。`--data` 只能配合一个明确任务，不能覆盖全量运行中的所有数据集。`train_task()`、`validate_task()` 的 Python 覆盖接口保持可用。
 
-输出包含主通道 `value`/`unit`、独立的路由/单位/量程置信度，以及 `channels`。双刻度压力表当前以可靠的主通道读数为默认结果；未经验证的次刻度不会被宣称为已支持。
+默认产物位于：
+
+```text
+outputs/train/multi-synthg/<task>/weights/best.pt
+outputs/train/multi-synthg/crnn/best.pt
+outputs/train/multi-synthg/{unit,range}/classes.json
+```
+
+任何数据、基础权重或训练任务失败都会使命令非零退出，不会将部分产物宣称为全部训练完成。
+
+## 多阶段读数与推理
+
+```bash
+python main.py infer --input /path/to/images
+python main.py infer --input /path/to/images --output outputs/run
+```
+
+默认流水线为：
+
+```text
+整图 → 六表型 router → 三种算法分支
+模拟表 → region → OBB/Pose → text + CRNN → 标定 → 各区域 channels
+数显   → screen → CRNN + unit
+液柱   → thermo_pose + range
+```
+
+共轴和子盘温湿度表分别读取 temperature 与 humidity；每个区域有几何、指针、刻度和标定结果。主通道继续镜像到顶层 `value/unit`，所有通道位于 `channels`，区域详情位于 JSON 的 `regions`。次通道失败会保留拒绝原因，不会静默丢失。
+
+`infer`、`diagnose`、`evaluate` 均只保留 `--input`、可选 `--output` 和 `--config`。原来的 `--crop-mode`、`--gauge-type` 移至：
+
+```yaml
+input:
+  crop_mode: false
+  gauge_type: null
+```
+
+旧参数及长选项缩写会明确报错。`classical` 变体保持零神经网络，仅支持原有压力表单区域路径，不宣称支持温湿度区域识别。
+
+## 诊断与全模式评测
+
+```bash
+python main.py diagnose --input /path/to/images --output outputs/diagnostics
+python main.py evaluate --input dataset/raw --output outputs/eval
+```
+
+`evaluate --input` 可指向单个 canonical 数据集，也可指向包含七种 mode 的父目录。报告按 mode、表型和物理通道统计 val/ood 接受率、绝对误差与精确匹配率；只有存在刻度量程时才计算 `%FS` 和 1% FS 命中率，数字表绝对误差不会伪装成满量程百分比。双通道温湿度表不会只评估温度。流水线单图异常会使评测非零退出，不会从分母中剔除失败图片。
+
+只有检测框或 OBB 标签的实拍数据只能用于阶段指标，不能据此报告真实读数准确率。双刻度压力表仍只承诺可靠主通道；本次双通道支持针对具有独立区域的温湿度通道。
 
 ## 常驻流水线
 
-后续视频或摄像头循环必须复用同一个实例：
+视频或摄像头循环必须复用同一个实例：
 
 ```python
 from gauge.config import Config
@@ -100,28 +132,17 @@ pipeline.prepare(warmup=True)
 # 对后续每一帧重复调用：pipeline.read_image(frame)
 ```
 
-`prepare()` 只初始化当前可达分支；模型加载和预热均具有幂等性。摄像头采集、跟踪与时序滤波不在本阶段范围内。
-
-## 诊断与评测
-
-```bash
-python main.py diagnose --input data/full/clock --output outputs/diagnostics
-python main.py evaluate --input "$GAUGE_DATASET_ROOT/data/raw/synth-multi" --output outputs/eval
-```
-
-诊断的 `profile`、`detect_labels`、`gt_csv` 和评测的 `type` 均在 `configs/infer.yaml` 中设置。诊断配置的相对路径以仓库根目录为基准；评测报告固定写入输出目录的 `report.json`。
-
-评测读取主通道及其绑定刻度量程。只有检测框或 OBB 标签的实拍数据只能用于阶段指标，不能据此报告真实读数准确率。
+`prepare()` 初始化当前可达分支，包括 region、数显和液柱模型；加载与预热均具有幂等性。摄像头采集、跟踪与时序滤波不在本阶段范围内。
 
 ## 目录
 
 ```text
-algorithm/       路由与独立读数分支
+algorithm/       六表型路由、区域级模拟表、数显与液柱分支
 gauge/core/      通用类型与几何工具
-gauge/stages/    检测、几何、指针、刻度、标定
-tools/net/       训练、推理、评测、诊断和模型封装
+gauge/stages/    几何、指针、刻度、标定
+tools/net/       派生数据、训练、推理、评测、诊断和模型封装
 configs/         训练与推理配置
-notebooks/       笔记本薄封装
+notebooks/       Python API 的薄封装
 ```
 
-GUI 保持独立。权重与输出目录不纳入版本控制。
+GUI 保持独立。权重、派生数据与输出目录不纳入版本控制。

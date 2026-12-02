@@ -1,73 +1,85 @@
-# Multi-type Gauge Reading System
+# Multi-phenotype Gauge Reading System
 
-`gauge-reader` provides training, validation, inference, diagnostics and evaluation for pointer gauges, digital displays and liquid-column thermometers. Synthetic generation, editable Blender assets and label export live in the independent `gauge-dataset` project.
+`gauge-reader` uses one `main.py` entry point for data preparation, training and validation of every network, multi-stage inference, diagnostics and evaluation. Synthetic generation and Blender assets remain in the independent dataset project; this repository only reads canonical JSON and exported YOLO/CRNN files.
+
+## Phenotypes and reading methods
+
+The router recognizes six phenotypes: `pressure_gauge`, `digital_multimeter`, `liquid_thermometer`, `round_hygro`, `circular_hygro`, and `digital_indicator`. Reading still uses three algorithms: `analog_pointer`, `digital_display`, and `liquid_column`.
+
+Results keep `phenotype`, canonical `instrument_class`, and `gauge_type` as separate fields.
 
 ## Setup
 
-Use Python 3.10 and a PyTorch build matching your CPU, CUDA or Intel XPU environment, then install `requirements.txt`.
+Use Python 3.10 and a PyTorch build matching your CPU, CUDA, or Intel XPU environment, then install `requirements.txt`. Devices and hyperparameters belong to `configs/train.yaml` and `configs/infer.yaml`; set `device: cuda` there for an NVIDIA training host.
 
-Set the dataset project location explicitly:
+The default data root is the repository's `dataset` directory:
 
-```bash
-# Git Bash
-export GAUGE_DATASET_ROOT=/e/tasks/gauge-dataset
-
-# PowerShell
-$env:GAUGE_DATASET_ROOT = "E:\tasks\gauge-dataset"
+```text
+dataset/
+├── raw/<mode>/{images,annotations}
+└── export/<mode>/{detect,pose,obb,text,router,screen,thermo_pose,crnn}
 ```
 
-The two projects exchange data files only; neither imports the other's Python packages.
+All seven modes are supported: `gauge`, `digital`, `thermo`, `round_hygro`, `circular_hygro`, `digital_indicator`, and `multi`. `GAUGE_DATASET_ROOT` can override the root, including a legacy gauge-dataset containing `data/raw` and `data/export`.
 
-## Training
+Training internally derives missing six-phenotype, region, crop-domain pose, and unit/range labels, and merges applicable exports. Derived files are isolated under `outputs/datasets/multi-synthg/`; source assets are never rewritten and no separate preparation command is required.
 
-```bash
-python main.py train --task router \
-  --data "$GAUGE_DATASET_ROOT/data/export/router-all/router.yaml"
-python main.py train --task obb \
-  --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
-python main.py val --task obb \
-  --data "$GAUGE_DATASET_ROOT/data/export/gauge/obb.yaml"
-```
-
-Training and validation expose only `--task`, optional `--data`, and optional `--config`. Models, checkpoints, and hyperparameters belong to YAML; notebook Python overrides remain available. Task names are the default run names, and unused or duplicate keys have been removed from `configs/train.yaml`.
-
-Legacy options fail explicitly; hidden aliases and long-option abbreviations are not supported. Migrate them as follows:
-
-| Legacy option | Replacement |
-| --- | --- |
-| `train --dataset` | Infer `export/<name>` from `--data`, or set `tasks.<task>.dataset` |
-| `train --model` | `tasks.<task>.model` |
-| `train --weights-out` | `tasks.crnn.weights_out` |
-| `val --weights` | `tasks.<task>.weights` |
-| `diagnose --profile/--detect-labels/--gt-csv` | `diagnose.*` in `configs/infer.yaml` |
-| `evaluate --dataset/--report` | `evaluate --input/--output`; output is a directory |
-| `evaluate --type` | `evaluation.type` in `configs/infer.yaml` |
-
-CRNN checkpoints store their character vocabulary; legacy checkpoints remain readable through their output-layer size.
-
-## Inference
+## Train and validate every network
 
 ```bash
-python main.py infer --input data/full/clock --output outputs/run
-python main.py infer --input data/crops --output outputs/run \
-  --crop-mode --gauge-type analog_pointer
+python main.py train
+python main.py val
 ```
 
-The router vocabulary is `analog_pointer`, `digital_display` and `liquid_column`. `configs/infer.yaml` keeps only selectors, deployment paths, and effective overrides; other runtime defaults come from `gauge.config.DEFAULTS`. Results contain a primary `value`/`unit`, structured `channels`, and independent route, unit and range confidence values. Missing weights cause an explicit error or rejection rather than an unsafe pressure-gauge fallback.
+This covers 11 tasks: generic `detect`, six-phenotype `router`, analog `region`, `obb`, `pose`, `text`, digital `screen`, `thermo_pose`, shared full-charset `crnn`, `unit`, and `range`.
 
-For a persistent video loop, reuse one `GaugeReadingPipeline` instance and call `prepare(warmup=True)` before reading frames. Camera capture itself is not part of this phase.
+For one task:
+
+```bash
+python main.py train --task router
+python main.py val --task obb
+python main.py train --task crnn --data /path/to/crnn
+```
+
+Both commands expose only optional `--task`, `--data`, and `--config`. `--data` requires one explicit task. The `train_task()` and `validate_task()` Python override APIs remain available.
+
+Artifacts are written to `outputs/train/multi-synthg/`. YOLO weights use `<task>/weights/best.pt`, CRNN uses `crnn/best.pt`, and unit/range metadata is archived beside their weights. Missing data, base weights, or any failed task produces a non-zero exit rather than a false all-complete result.
+
+## Multi-stage inference
+
+```bash
+python main.py infer --input /path/to/images
+python main.py infer --input /path/to/images --output outputs/run
+```
+
+```text
+Full image → six-phenotype router → three algorithm branches
+Analog  → region → OBB/Pose → text + CRNN → calibration → channels
+Digital → screen → CRNN + unit
+Liquid  → thermo_pose + range
+```
+
+Coaxial and sub-dial thermo-hygrometers produce independent temperature and humidity channels. Primary `value/unit` fields remain compatible, `channels` contains every physical channel, and JSON `regions` contains region-level geometry, pointer, scale, calibration, and rejection details.
+
+`infer`, `diagnose`, and `evaluate` expose only `--input`, optional `--output`, and `--config`. Crop mode and manual algorithm override now live in YAML:
+
+```yaml
+input:
+  crop_mode: false
+  gauge_type: null
+```
+
+Removed options and abbreviated long options fail explicitly. The `classical` variant remains neural-network-free and supports only the legacy single-region pressure-gauge path.
 
 ## Diagnostics and evaluation
 
 ```bash
-python main.py diagnose --input data/full/clock --output outputs/diagnostics
-python main.py evaluate --input "$GAUGE_DATASET_ROOT/data/raw/synth-multi" --output outputs/eval
+python main.py diagnose --input /path/to/images --output outputs/diagnostics
+python main.py evaluate --input dataset/raw --output outputs/eval
 ```
 
-Set `profile`, `detect_labels`, and `gt_csv` under `diagnose`, and `type` under `evaluation` in `configs/infer.yaml`. Relative diagnostic paths start at the repository root. Evaluation always writes `report.json` inside the output directory.
+Evaluation accepts either one canonical dataset or the parent containing all seven modes. Reports include val/OOD acceptance, absolute error, and exact-match metrics by mode, phenotype, and physical channel. `%FS` and 1% FS hit rates are computed only when a scale range exists; digital absolute errors are never relabeled as percentages. Both temperature and humidity are evaluated, and a pipeline exception fails the evaluation instead of removing failed images from the denominator.
 
-Real images with only boxes or OBB labels support stage metrics, not end-to-end reading-accuracy claims.
+Box-only or OBB-only real data supports stage metrics, not end-to-end reading accuracy. Dual-scale pressure gauges still expose only the verified primary channel; independent temperature/humidity regions are the supported multi-channel case.
 
-## License
-
-MIT
+For persistent processing, reuse one `GaugeReadingPipeline` and call `prepare(warmup=True)` once before reading frames. Camera capture, tracking, and temporal filtering are outside this phase.

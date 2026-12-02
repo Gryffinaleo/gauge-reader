@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from algorithm.base import BranchContext
+from algorithm.regions import quantity_for_unit
 from gauge.core.types import DIGITAL, ChannelReading, DialDetection, DialReading
 from tools.net.vision import quad_is_valid, warp_quad
 
@@ -45,7 +46,10 @@ class DigitalReader:
 
     def read(self, crop: np.ndarray, detection: DialDetection, ctx: BranchContext,
              trace: dict | None = None) -> DialReading:
-        reading = DialReading(gauge_type=DIGITAL, branch=self.branch)
+        reading = DialReading(
+            gauge_type=DIGITAL, branch=self.branch,
+            phenotype=detection.phenotype, instrument_class=detection.instrument_class,
+        )
         timings: dict = {}
         screen_weights = ctx.cfg.get("stages.digital.screen.weights")
         if not screen_weights or not _path(ctx, screen_weights).is_file():
@@ -125,18 +129,22 @@ class DigitalReader:
             self._trace(trace, reading, timings)
             return reading
         unit = reading.unit or ""
-        if unit in {"°C", "°F"}:
-            quantity = "temperature"
-        elif unit in {"mm", "inch", "in"}:
-            quantity = "displacement"
-        elif unit in {"kV", "V", "mV", "μV"}:
-            quantity = "voltage"
-        elif unit in {"A", "mA", "μA"}:
-            quantity = "current"
-        elif unit in {"Ω", "mΩ", "μΩ"}:
-            quantity = "resistance"
-        else:
-            quantity = "unknown"
+        if ctx.cfg.get("stages.digital.unit.required", False) and not unit:
+            reading.rejected = True
+            reading.reason = "digital unit class unknown"
+            self._trace(trace, reading, timings)
+            return reading
+        if detection.phenotype == "digital_indicator" and unit not in {"mm", "inch", "in"}:
+            reading.rejected = True
+            reading.reason = f"digital indicator unit incompatible: {unit}"
+            self._trace(trace, reading, timings)
+            return reading
+        if detection.phenotype == "digital_multimeter" and unit in {"mm", "inch", "in"}:
+            reading.rejected = True
+            reading.reason = f"digital multimeter unit incompatible: {unit}"
+            self._trace(trace, reading, timings)
+            return reading
+        quantity = quantity_for_unit(unit)
         reading.add_channel(ChannelReading(
             channel_id="digital_reading", quantity=quantity, value=reading.value,
             unit=reading.unit, indicator_id="display_0", is_primary=True, conf=reading.display_conf,

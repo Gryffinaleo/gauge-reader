@@ -17,6 +17,38 @@ GAUGE_TYPES = (ANALOG, DIGITAL, MERCURY)
 GAUGE_TYPE_IDS = {name: index for index, name in enumerate(GAUGE_TYPES)}
 ROUTER_NAMES = list(GAUGE_TYPES)
 
+PRESSURE_GAUGE = "pressure_gauge"
+DIGITAL_MULTIMETER = "digital_multimeter"
+LIQUID_THERMOMETER = "liquid_thermometer"
+ROUND_HYGRO = "round_hygro"
+CIRCULAR_HYGRO = "circular_hygro"
+DIGITAL_INDICATOR = "digital_indicator"
+PHENOTYPE_NAMES = (
+    PRESSURE_GAUGE,
+    DIGITAL_MULTIMETER,
+    LIQUID_THERMOMETER,
+    ROUND_HYGRO,
+    CIRCULAR_HYGRO,
+    DIGITAL_INDICATOR,
+)
+PHENOTYPE_TO_METHOD = {
+    PRESSURE_GAUGE: ANALOG,
+    DIGITAL_MULTIMETER: DIGITAL,
+    LIQUID_THERMOMETER: MERCURY,
+    ROUND_HYGRO: ANALOG,
+    CIRCULAR_HYGRO: ANALOG,
+    DIGITAL_INDICATOR: DIGITAL,
+}
+PHENOTYPE_TO_CLASS = {
+    PRESSURE_GAUGE: PRESSURE_GAUGE,
+    DIGITAL_MULTIMETER: DIGITAL_MULTIMETER,
+    LIQUID_THERMOMETER: LIQUID_THERMOMETER,
+    ROUND_HYGRO: "thermo_hygrometer",
+    CIRCULAR_HYGRO: "thermo_hygrometer",
+    DIGITAL_INDICATOR: DIGITAL_INDICATOR,
+}
+REGION_NAMES = ("pressure", "temperature", "humidity")
+
 SOURCE_CRNN = "crnn"
 SOURCE_REGISTRY = "registry"
 SOURCE_NONE = "none"
@@ -37,6 +69,15 @@ class DialDetection:
     cls_id: int | None = None
     gauge_type: str | None = None
     instrument_class: str | None = None
+    phenotype: str | None = None
+
+
+@dataclass
+class RegionDetection:
+    bbox: np.ndarray
+    conf: float
+    crop: np.ndarray
+    quantity: str
 
 
 @dataclass
@@ -102,6 +143,20 @@ class ChannelReading:
 
 
 @dataclass
+class RegionReading:
+    region_id: str
+    quantity: str
+    bbox: np.ndarray
+    conf: float
+    channel: ChannelReading
+    geometry: DialGeometry | None = None
+    pointer: PointerPose | None = None
+    scale_marks: list = field(default_factory=list)
+    calibration: Calibration | None = None
+    crop_offset: tuple = (0.0, 0.0)
+
+
+@dataclass
 class DialReading:
     value: float | None = None
     unit: str | None = None
@@ -124,6 +179,8 @@ class DialReading:
     range_conf: float | None = None
     stage_conf: dict = field(default_factory=dict)
     channels: list[ChannelReading] = field(default_factory=list)
+    regions: list[RegionReading] = field(default_factory=list)
+    phenotype: str | None = None
 
     def add_channel(self, channel: ChannelReading) -> None:
         """Append a channel and mirror the primary value for existing consumers."""

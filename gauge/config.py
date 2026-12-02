@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 from gauge.core.merge import deep_merge
-from gauge.core.types import SOURCE_REGISTRY, ScaleMark
+from gauge.core.types import PHENOTYPE_NAMES, REGION_NAMES, SOURCE_REGISTRY, ScaleMark
 
 DEFAULT_REGISTRY_ENTRIES: dict = {
     "default": {
@@ -46,7 +46,17 @@ DEFAULTS: dict = {
             "imgsz": 1280,
             "iou": 0.5,
             "max_det": 30,
-            "names": ["analog_pointer", "digital_display", "liquid_column"],
+            "names": list(PHENOTYPE_NAMES),
+        },
+        "region": {
+            "method": "off",
+            "weights": None,
+            "conf": 0.25,
+            "imgsz": 1280,
+            "iou": 0.5,
+            "max_det": 20,
+            "crop_margin": 0.02,
+            "names": list(REGION_NAMES),
         },
         "digital": {
             "screen": {"weights": None, "conf": 0.25, "imgsz": 1280},

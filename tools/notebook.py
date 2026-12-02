@@ -24,6 +24,7 @@ from gauge.render import render_dial_result, render_image_result, render_reading
 STAGE_WEIGHT_KEYS = {
     "router": "stages.router.weights",
     "detect": "stages.detect.weights",
+    "region": "stages.region.weights",
     "obb": "stages.obb.weights",
     "pose": "stages.pose.weights",
     "text": "stages.scale.text_weights",
@@ -35,11 +36,11 @@ STAGE_WEIGHT_KEYS = {
     "unit": "stages.digital.unit.weights",
 }
 VARIANT_STAGES = {
-    "obb": ("detect", "obb", "text", "crnn"),
-    "pose": ("detect", "pose", "text", "crnn"),
+    "obb": ("router", "region", "obb", "text", "crnn", "screen", "digital_crnn", "unit", "thermo_pose", "range"),
+    "pose": ("router", "region", "pose", "text", "crnn", "screen", "digital_crnn", "unit", "thermo_pose", "range"),
 }
-READING_COLUMNS = ("file", "dial", "gauge_type", "branch", "value", "unit", "rejected",
-                   "reason", "conf", "scale_source", "n_scale_marks", "score")
+READING_COLUMNS = ("file", "dial", "gauge_type", "phenotype", "instrument_class", "branch", "value", "unit", "rejected",
+                   "reason", "conf", "scale_source", "n_scale_marks", "channels", "regions", "score")
 # Real-photo inference profile: looser S0 recall, adaptive multi-scale text,
 # radial CRNN retries and geometry fallbacks. Synthetic evaluation keeps defaults.
 REAL_OVERRIDES = {
@@ -90,12 +91,20 @@ def check_variant(variant: str) -> str:
 
 def default_weights(project_dir: str | Path) -> dict[str, Path]:
     root = Path(project_dir)
+    crnn = root / "crnn" / "best.pt"
     return {
         "detect": root / "detect" / "weights" / "best.pt",
+        "router": root / "router" / "weights" / "best.pt",
+        "region": root / "region" / "weights" / "best.pt",
         "obb": root / "obb" / "weights" / "best.pt",
         "pose": root / "pose" / "weights" / "best.pt",
         "text": root / "text" / "weights" / "best.pt",
-        "crnn": root / "crnn" / "best.pt",
+        "crnn": crnn,
+        "digital_crnn": crnn,
+        "screen": root / "screen" / "weights" / "best.pt",
+        "thermo_pose": root / "thermo_pose" / "weights" / "best.pt",
+        "unit": root / "unit" / "weights" / "best.pt",
+        "range": root / "range" / "weights" / "best.pt",
     }
 
 
@@ -209,6 +218,7 @@ def pipeline_summary(pipeline: GaugeReadingPipeline) -> dict[str, Any]:
         "variant": pipeline.cfg.get("variant"),
         "device": pipeline.cfg.get("device"),
         "router": stages.get("router", {}).get("weights"),
+        "region": stages.get("region", {}).get("weights"),
         "branches": sorted(getattr(pipeline, "branches", {})),
         "geometry": stages["geometry"]["method"],
         "pointer": stages["pointer"]["method"],
@@ -235,6 +245,23 @@ def train_stage(*, repo: Path, task: str, **options: Any) -> Path:
 
     options.setdefault("config", str(repo / "configs" / "train.yaml"))
     return train_task(task, **options)
+
+
+def train_all_stages(*, repo: Path, **options: Any) -> dict[str, Path]:
+    from tools.net.training import TRAIN_TASKS, train_task
+
+    if options.get("data") is not None:
+        raise ValueError("train_all_stages uses the configured derived datasets; train one task for a data override")
+    options.setdefault("config", str(repo / "configs" / "train.yaml"))
+    options["data"] = None
+    results = {}
+    for task in TRAIN_TASKS:
+        task_options = dict(options)
+        batch = task_options.get("batch")
+        if task in ("crnn", "unit", "range") and batch is not None and int(batch) <= 0:
+            task_options["batch"] = 128 if task == "crnn" else 64
+        results[task] = train_task(task, **task_options)
+    return results
 
 
 def validate_stage(*, repo: Path, task: str, **options: Any) -> Any:
@@ -277,10 +304,11 @@ def list_images(folder: str | Path, limit: int | None = None) -> list[Path]:
 
 def _reading_row(image_path: Path, dial: int, reading, elapsed_ms: float,
                  variant: str | None) -> dict:
-    from tools.net.inference import reading_row
+    from tools.net.inference import reading_row, region_details
 
     row = reading_row(image_path.name, dial, reading)
     row.update({
+        "regions": json.dumps([region_details(region) for region in reading.regions], ensure_ascii=False),
         "file_path": image_path,
         "variant": variant,
         "bbox": None if reading.detection is None else [float(v) for v in reading.detection.bbox],

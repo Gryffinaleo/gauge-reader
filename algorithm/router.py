@@ -1,10 +1,16 @@
-"""S0 three-class router backed by the merged multi-type dataset."""
+"""S0 six-phenotype router with legacy three-method compatibility."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from gauge.config import Config
-from gauge.core.types import DialDetection, GAUGE_TYPES
+from gauge.core.types import (
+    GAUGE_TYPES,
+    PHENOTYPE_NAMES,
+    PHENOTYPE_TO_CLASS,
+    PHENOTYPE_TO_METHOD,
+    DialDetection,
+)
 from tools.net.models import ModelRegistry
 
 
@@ -12,7 +18,7 @@ class GaugeRouter:
     def __init__(self, cfg: Config, models: ModelRegistry):
         self.cfg = cfg
         self.models = models
-        self.names = list(cfg.get("stages.router.names") or GAUGE_TYPES)
+        self.names = list(cfg.get("stages.router.names") or PHENOTYPE_NAMES)
         self.detector = models.detector(
             cfg.get("stages.router.weights"),
             names=self.names,
@@ -23,7 +29,16 @@ class GaugeRouter:
         )
 
     def detect(self, image) -> list[DialDetection]:
-        return self.detector.detect(image)
+        detections = self.detector.detect(image)
+        for detection in detections:
+            label = detection.gauge_type
+            if label in PHENOTYPE_TO_METHOD:
+                detection.phenotype = label
+                detection.instrument_class = PHENOTYPE_TO_CLASS[label]
+                detection.gauge_type = PHENOTYPE_TO_METHOD[label]
+            elif label not in GAUGE_TYPES:
+                detection.gauge_type = None
+        return detections
 
     @property
     def cache_key(self) -> tuple:

@@ -21,11 +21,6 @@ def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     add_input(parser, "image file or directory")
     add_output(parser)
     add_config(parser)
-    parser.add_argument("--crop-mode", action="store_true",
-                        help="inputs are already cropped dial images; skip S0 detection")
-    parser.add_argument("--gauge-type", default=None,
-                        choices=("analog_pointer", "digital_display", "liquid_column"),
-                        help="override type in crop mode; otherwise the router decides")
     parser.set_defaults(func=run_inference)
 
 
@@ -34,6 +29,56 @@ def collect_images(input_path: Path) -> list[Path]:
         return [input_path]
     exts = {".jpg", ".jpeg", ".png", ".bmp"}
     return sorted(p for p in input_path.iterdir() if p.suffix.lower() in exts)
+
+
+def geometry_details(geometry) -> dict | None:
+    if geometry is None:
+        return None
+    return {
+        "center": [float(value) for value in geometry.center],
+        "radius": float(geometry.radius),
+        "method": geometry.method,
+        "ellipse": None if geometry.ellipse is None else [float(value) for value in geometry.ellipse],
+        "n_ticks": len(geometry.ticks),
+    }
+
+
+def pointer_details(pointer) -> dict | None:
+    if pointer is None:
+        return None
+    return {"angle_deg": float(pointer.angle_deg), "method": pointer.method, "conf": float(pointer.conf)}
+
+
+def calibration_details(calibration) -> dict | None:
+    if calibration is None:
+        return None
+    return {
+        "a": float(calibration.a), "b": float(calibration.b), "source": calibration.source,
+        "max_residual": float(calibration.max_residual),
+    }
+
+
+def scale_mark_details(marks) -> list[dict]:
+    return [
+        {"angle_deg": float(mark.angle_deg), "value": mark.value, "text": mark.text,
+         "source": mark.source, "conf": float(mark.conf)}
+        for mark in marks
+    ]
+
+
+def region_details(region) -> dict:
+    return {
+        "region_id": region.region_id,
+        "quantity": region.quantity,
+        "bbox": [float(value) for value in region.bbox],
+        "crop_offset": [float(value) for value in region.crop_offset],
+        "conf": float(region.conf),
+        "channel": dict(vars(region.channel)),
+        "geometry": geometry_details(region.geometry),
+        "pointer": pointer_details(region.pointer),
+        "scale_marks": scale_mark_details(region.scale_marks),
+        "calibration": calibration_details(region.calibration),
+    }
 
 
 def reading_row(name: str, idx: int, reading) -> dict:
@@ -47,6 +92,8 @@ def reading_row(name: str, idx: int, reading) -> dict:
         "conf": None if reading.detection is None or reading.detection.conf is None
                 else round(reading.detection.conf, 4),
         "gauge_type": reading.gauge_type,
+        "phenotype": reading.phenotype,
+        "instrument_class": reading.instrument_class,
         "branch": reading.branch,
         "pointer_angle_deg": None if reading.pointer is None else round(reading.pointer.angle_deg, 2),
         "scale_source": None if reading.calibration is None else reading.calibration.source,
@@ -67,10 +114,15 @@ def run_inference(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = Config.load(args.config)
+    crop_mode = bool(cfg.get("input.crop_mode", False))
+    gauge_type = cfg.get("input.gauge_type")
+    if gauge_type not in (None, "analog_pointer", "digital_display", "liquid_column"):
+        raise SystemExit(f"invalid input.gauge_type: {gauge_type!r}")
     pipeline = GaugeReadingPipeline(cfg)
     images = collect_images(input_path)
     if not images:
         raise SystemExit(f"Input directory contains no images: {input_path}")
+    pipeline.prepare(warmup=bool(cfg.get("input.warmup", False)))
 
     rows, details, t0 = [], [], time.perf_counter()
     for i, img_path in enumerate(images):
@@ -80,8 +132,8 @@ def run_inference(args: argparse.Namespace) -> None:
             continue
         t_img = time.perf_counter()
         readings = (
-            [pipeline.read_crop(image, gauge_type=args.gauge_type)]
-            if args.crop_mode else pipeline.read_image(image)
+            [pipeline.read_crop(image, gauge_type=gauge_type)]
+            if crop_mode else pipeline.read_image(image)
         )
         if i % 10 == 0 or i == len(images) - 1:
             print(f"[{i + 1}/{len(images)}] {img_path.name} {time.perf_counter() - t_img:.2f}s", flush=True)
@@ -91,19 +143,15 @@ def run_inference(args: argparse.Namespace) -> None:
                 "file": img_path.name,
                 "dial": idx,
                 "gauge_type": reading.gauge_type,
+                "phenotype": reading.phenotype,
+                "instrument_class": reading.instrument_class,
                 "branch": reading.branch,
+                "value": reading.value,
+                "rejected": reading.rejected,
+                "reason": reading.reason,
                 "bbox": None if reading.detection is None else reading.detection.bbox.tolist(),
-                "geometry": None if reading.geometry is None else {
-                    "center": list(reading.geometry.center),
-                    "radius": reading.geometry.radius,
-                    "method": reading.geometry.method,
-                    "ellipse": None if reading.geometry.ellipse is None else list(reading.geometry.ellipse),
-                    "n_ticks": len(reading.geometry.ticks),
-                },
-                "pointer": None if reading.pointer is None else {
-                    "angle_deg": reading.pointer.angle_deg, "method": reading.pointer.method,
-                    "conf": reading.pointer.conf,
-                },
+                "geometry": geometry_details(reading.geometry),
+                "pointer": pointer_details(reading.pointer),
                 "unit": reading.unit,
                 "display_text": reading.display_text,
                 "display_conf": reading.display_conf,
@@ -112,17 +160,10 @@ def run_inference(args: argparse.Namespace) -> None:
                 "unit_conf": reading.unit_conf,
                 "range_conf": reading.range_conf,
                 "channels": [dict(vars(channel)) for channel in reading.channels],
+                "regions": [region_details(region) for region in reading.regions],
                 "scale_source": reading.calibration.source if reading.calibration is not None else None,
-                "scale_marks": [
-                    {"angle_deg": mark.angle_deg, "value": mark.value, "text": mark.text,
-                     "source": mark.source, "conf": mark.conf}
-                    for mark in reading.scale_marks
-                ],
-                "calibration": None if reading.calibration is None else {
-                    "a": reading.calibration.a, "b": reading.calibration.b,
-                    "source": reading.calibration.source,
-                    "max_residual": reading.calibration.max_residual,
-                },
+                "scale_marks": scale_mark_details(reading.scale_marks),
+                "calibration": calibration_details(reading.calibration),
             })
 
     elapsed = time.perf_counter() - t0

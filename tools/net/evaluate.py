@@ -120,6 +120,69 @@ def evaluation_truth(instrument: dict) -> tuple[float | None, dict | None]:
             (scale or {}).get("range"))
 
 
+def evaluation_channels(instrument: dict) -> list[tuple[dict, dict | None]]:
+    scales = instrument.get("scales") or []
+    result = []
+    for channel in instrument.get("channels") or []:
+        if channel.get("value") is None:
+            continue
+        scale = next((item for item in scales if item.get("scale_id") == channel.get("scale_id")), None) or {}
+        value_range = scale.get("range")
+        if value_range is None and scale.get("value_start") is not None and scale.get("value_end") is not None:
+            value_range = {"min": scale["value_start"], "max": scale["value_end"]}
+        result.append((channel, value_range))
+    return result
+
+
+def instrument_phenotype(instrument: dict) -> str | None:
+    template = instrument.get("template_id")
+    if template in ("round_hygro", "circular_hygro"):
+        return template
+    return instrument.get("instrument_class")
+
+
+def _metric_bucket() -> dict:
+    return {
+        "gauges": 0, "matched": 0, "accepted": 0, "fs_accepted": 0,
+        "within_1pct": 0, "exact_matches": 0, "errors": [], "abs_errors": [],
+    }
+
+
+def _finish_metric_bucket(bucket: dict) -> None:
+    errors = bucket.pop("errors")
+    absolute_errors = bucket.pop("abs_errors")
+    bucket["mae"] = round(float(np.mean(absolute_errors)), 4) if absolute_errors else None
+    bucket["mae_fs_pct"] = round(float(np.mean(errors)), 4) if errors else None
+    bucket["accept_rate"] = round(bucket["accepted"] / max(1, bucket["matched"]), 4)
+    bucket["within_1pct_rate"] = (round(bucket["within_1pct"] / bucket["fs_accepted"], 4)
+                                  if bucket["fs_accepted"] else None)
+    bucket["exact_match_rate"] = round(bucket["exact_matches"] / max(1, bucket["accepted"]), 4)
+
+
+def _reading_error(value: float, reference: float, value_range: dict | None) -> tuple[float, float | None]:
+    value_range = value_range or {}
+    absolute = abs(float(value) - float(reference))
+    if "max" not in value_range or "min" not in value_range:
+        return absolute, None
+    span = float(value_range["max"] - value_range["min"])
+    return absolute, absolute / max(span, 1e-9) * 100.0 if span > 0 else None
+
+
+def _predicted_channel(reading, truth_channel: dict, truth_count: int):
+    channels = reading.channels
+    channel_id = truth_channel.get("channel_id")
+    exact = [channel for channel in channels if channel.channel_id == channel_id]
+    if len(exact) == 1:
+        return exact[0]
+    quantity = truth_channel.get("quantity")
+    matches = [channel for channel in channels if channel.quantity == quantity]
+    if len(matches) == 1:
+        return matches[0]
+    if len(channels) == 1 and truth_count == 1:
+        return channels[0]
+    return None
+
+
 def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None, *,
                    collect_errors: bool = False, collect_records: bool = False,
                    gauge_type: str | None = None) -> dict:
@@ -129,9 +192,14 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
     if limit:
         annotations = annotations[:limit]
     result = {
-        "split": split, "type": gauge_type, "images": 0, "gauges": 0, "detections": 0,
-        "matched": 0, "accepted": 0, "within_1pct": 0, "errors_fs_pct": [],
-        "reasons": Counter(), "by_type": {}, "seconds": 0.0,
+        "mode": dataset.name, "split": split, "type": gauge_type,
+        "images": 0, "gauges": 0, "detections": 0, "matched": 0, "accepted": 0,
+        "fs_accepted": 0, "within_1pct": 0, "exact_matches": 0,
+        "errors_fs_pct": [], "absolute_errors": [], "reasons": Counter(),
+        "channel_gauges": 0, "channel_matched": 0, "channel_accepted": 0,
+        "channel_fs_accepted": 0, "channel_within_1pct": 0, "channel_exact_matches": 0,
+        "channel_errors_fs_pct": [], "channel_absolute_errors": [], "channel_reasons": Counter(),
+        "by_type": {}, "by_phenotype": {}, "by_channel": {}, "seconds": 0.0,
     }
     records: list[dict] = []
     started = time.perf_counter()
@@ -141,71 +209,152 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
         if image is None:
             continue
         result["images"] += 1
-        try:
-            readings = pipeline.read_image(image)
-        except Exception:
-            result["reasons"]["exception"] += 1
-            continue
+        readings = pipeline.read_image(image)
         result["detections"] += len(readings)
         predictions = [reading for reading in readings if reading.detection is not None]
+        used_predictions = set()
         for gauge in record.get("instruments") or []:
             kind = gauge.get("reading_method")
             if gauge_type and kind != gauge_type:
                 continue
             gt_value, gt_range = evaluation_truth(gauge)
-            if gt_value is None:
+            truth_channels = evaluation_channels(gauge)
+            if gt_value is None or not truth_channels:
                 continue
+            phenotype = instrument_phenotype(gauge)
             result["gauges"] += 1
-            bucket = result["by_type"].setdefault(
-                kind, {"gauges": 0, "matched": 0, "accepted": 0, "errors": []}
-            )
-            bucket["gauges"] += 1
+            type_bucket = result["by_type"].setdefault(kind, _metric_bucket())
+            phenotype_bucket = result["by_phenotype"].setdefault(str(phenotype), _metric_bucket())
+            type_bucket["gauges"] += 1
+            phenotype_bucket["gauges"] += 1
+            for truth_channel, _range in truth_channels:
+                quantity = truth_channel.get("quantity") or truth_channel.get("channel_id") or "unknown"
+                bucket = result["by_channel"].setdefault(quantity, _metric_bucket())
+                bucket["gauges"] += 1
+                result["channel_gauges"] += 1
+
             x, y, w, h = gauge["bbox_2d"]
             gt_box = np.array([x, y, x + w, y + h])
             pred_index = None
             best_iou = 0.5
             for index, reading in enumerate(predictions):
+                if index in used_predictions:
+                    continue
                 if reading.gauge_type and reading.gauge_type != kind:
+                    continue
+                if reading.phenotype and phenotype and reading.phenotype != phenotype:
                     continue
                 score = _iou(reading.detection.bbox, gt_box)
                 if score >= best_iou:
                     pred_index, best_iou = index, score
-            entry = {"file": record["file_name"], "type": kind, "gt": float(gt_value),
-                     "value": None, "fs_err_pct": None, "rejected": True, "reason": "missed detection"}
+            entry = {
+                "file": record["file_name"], "type": kind, "phenotype": phenotype,
+                "gt": float(gt_value), "value": None, "fs_err_pct": None,
+                "rejected": True, "reason": "missed detection", "channels": [],
+            }
             if pred_index is None:
                 records.append(entry)
                 continue
+            used_predictions.add(pred_index)
             result["matched"] += 1
-            bucket["matched"] += 1
+            type_bucket["matched"] += 1
+            phenotype_bucket["matched"] += 1
+            result["channel_matched"] += len(truth_channels)
             reading = predictions[pred_index]
+            for truth_channel, truth_range in truth_channels:
+                quantity = truth_channel.get("quantity") or truth_channel.get("channel_id") or "unknown"
+                bucket = result["by_channel"][quantity]
+                bucket["matched"] += 1
+                reference = float(truth_channel["value"])
+                channel_entry = {
+                    "channel_id": truth_channel.get("channel_id"), "quantity": quantity,
+                    "gt": reference, "value": None, "fs_err_pct": None,
+                    "rejected": True, "reason": "missing predicted channel",
+                }
+                predicted = _predicted_channel(reading, truth_channel, len(truth_channels))
+                if predicted is not None:
+                    channel_entry["reason"] = predicted.reason or ("rejected channel" if predicted.rejected else "")
+                if predicted is None or predicted.rejected or predicted.value is None:
+                    reason = channel_entry["reason"] or "channel value missing"
+                    channel_entry["reason"] = reason
+                    result["channel_reasons"][_reason_bucket(reason)] += 1
+                    entry["channels"].append(channel_entry)
+                    continue
+                absolute, fs_error = _reading_error(float(predicted.value), reference, truth_range)
+                result["channel_accepted"] += 1
+                result["channel_exact_matches"] += int(absolute == 0.0)
+                result["channel_absolute_errors"].append(absolute)
+                bucket["accepted"] += 1
+                bucket["exact_matches"] += int(absolute == 0.0)
+                bucket["abs_errors"].append(absolute)
+                if fs_error is not None:
+                    result["channel_fs_accepted"] += 1
+                    result["channel_within_1pct"] += int(fs_error <= 1.0)
+                    result["channel_errors_fs_pct"].append(fs_error)
+                    bucket["fs_accepted"] += 1
+                    bucket["within_1pct"] += int(fs_error <= 1.0)
+                    bucket["errors"].append(fs_error)
+                channel_entry.update(
+                    value=float(predicted.value), abs_error=round(absolute, 4),
+                    fs_err_pct=round(fs_error, 4) if fs_error is not None else None,
+                    rejected=False, reason="",
+                )
+                entry["channels"].append(channel_entry)
+
             if reading.rejected or reading.value is None:
                 entry["reason"] = reading.reason
                 result["reasons"][_reason_bucket(reading.reason)] += 1
                 records.append(entry)
                 continue
+            absolute, fs_error = _reading_error(float(reading.value), float(gt_value), gt_range)
             result["accepted"] += 1
-            bucket["accepted"] += 1
-            value_range = gt_range or {}
-            span = float(value_range["max"] - value_range["min"]) if "max" in value_range else 0.0
-            difference = abs(float(reading.value) - float(gt_value))
-            error = difference / max(span, 1e-9) * 100.0 if span > 0 else difference
-            result["errors_fs_pct"].append(error)
-            bucket["errors"].append(error)
-            result["within_1pct"] += int(error <= 1.0)
-            entry.update(value=float(reading.value), fs_err_pct=round(error, 4),
-                         rejected=False, reason="")
+            result["exact_matches"] += int(absolute == 0.0)
+            result["absolute_errors"].append(absolute)
+            for bucket in (type_bucket, phenotype_bucket):
+                bucket["accepted"] += 1
+                bucket["exact_matches"] += int(absolute == 0.0)
+                bucket["abs_errors"].append(absolute)
+                if fs_error is not None:
+                    bucket["fs_accepted"] += 1
+                    bucket["within_1pct"] += int(fs_error <= 1.0)
+                    bucket["errors"].append(fs_error)
+            if fs_error is not None:
+                result["fs_accepted"] += 1
+                result["within_1pct"] += int(fs_error <= 1.0)
+                result["errors_fs_pct"].append(fs_error)
+            entry.update(
+                value=float(reading.value), abs_error=round(absolute, 4),
+                fs_err_pct=round(fs_error, 4) if fs_error is not None else None,
+                rejected=False, reason="",
+            )
             records.append(entry)
     result["seconds"] = round(time.perf_counter() - started, 2)
     result["reasons"] = dict(result["reasons"])
+    result["channel_reasons"] = dict(result["channel_reasons"])
     errors = result.pop("errors_fs_pct")
+    channel_errors = result.pop("channel_errors_fs_pct")
+    absolute_errors = result.pop("absolute_errors")
+    channel_absolute_errors = result.pop("channel_absolute_errors")
+    result["mae"] = round(float(np.mean(absolute_errors)), 4) if absolute_errors else None
     result["mae_fs_pct"] = round(float(np.mean(errors)), 4) if errors else None
     result["accept_rate"] = round(result["accepted"] / max(1, result["matched"]), 4)
-    result["within_1pct_rate"] = round(result["within_1pct"] / max(1, result["accepted"]), 4)
-    for bucket in result["by_type"].values():
-        values = bucket.pop("errors")
-        bucket["mae"] = round(float(np.mean(values)), 4) if values else None
+    result["within_1pct_rate"] = (round(result["within_1pct"] / result["fs_accepted"], 4)
+                                  if result["fs_accepted"] else None)
+    result["exact_match_rate"] = round(result["exact_matches"] / max(1, result["accepted"]), 4)
+    result["channel_mae"] = round(float(np.mean(channel_absolute_errors)), 4) if channel_absolute_errors else None
+    result["channel_mae_fs_pct"] = round(float(np.mean(channel_errors)), 4) if channel_errors else None
+    result["channel_accept_rate"] = round(result["channel_accepted"] / max(1, result["channel_matched"]), 4)
+    result["channel_within_1pct_rate"] = (round(result["channel_within_1pct"] / result["channel_fs_accepted"], 4)
+                                          if result["channel_fs_accepted"] else None)
+    result["channel_exact_match_rate"] = round(result["channel_exact_matches"] / max(1, result["channel_accepted"]), 4)
+    for group in ("by_type", "by_phenotype", "by_channel"):
+        for bucket in result[group].values():
+            _finish_metric_bucket(bucket)
     if collect_errors:
         result["errors_fs_pct"] = [round(error, 4) for error in errors]
+        result["absolute_errors"] = [round(error, 4) for error in absolute_errors]
+        result["channel_errors_fs_pct"] = [round(error, 4) for error in channel_errors]
+        result["channel_absolute_errors"] = [round(error, 4) for error in channel_absolute_errors]
     if collect_records:
         result["records"] = records
     return result
@@ -355,6 +504,44 @@ def _eval_real_crops(pipeline, cfg, dataset: Path, limit: int | None = None) -> 
     return result
 
 
+def _dataset_roots(dataset: Path) -> list[tuple[str, Path]]:
+    if (dataset / "annotations").is_dir():
+        return [(dataset.name, dataset)]
+    roots = [(path.name, path) for path in sorted(dataset.iterdir()) if (path / "annotations").is_dir()]
+    if not roots:
+        raise FileNotFoundError(f"canonical annotations directory not found under: {dataset}")
+    return roots
+
+
+def _aggregate_evaluations(items: list[dict]) -> dict:
+    total_keys = (
+        "images", "gauges", "detections", "matched", "accepted", "fs_accepted", "within_1pct", "exact_matches",
+        "channel_gauges", "channel_matched", "channel_accepted", "channel_fs_accepted",
+        "channel_within_1pct", "channel_exact_matches",
+    )
+    result = {key: sum(int(item.get(key, 0)) for item in items) for key in total_keys}
+    result["accept_rate"] = round(result["accepted"] / max(1, result["matched"]), 4)
+    result["within_1pct_rate"] = (round(result["within_1pct"] / result["fs_accepted"], 4)
+                                  if result["fs_accepted"] else None)
+    result["exact_match_rate"] = round(result["exact_matches"] / max(1, result["accepted"]), 4)
+    result["channel_accept_rate"] = round(result["channel_accepted"] / max(1, result["channel_matched"]), 4)
+    result["channel_within_1pct_rate"] = (round(result["channel_within_1pct"] / result["channel_fs_accepted"], 4)
+                                          if result["channel_fs_accepted"] else None)
+    result["channel_exact_match_rate"] = round(
+        result["channel_exact_matches"] / max(1, result["channel_accepted"]), 4)
+
+    def weighted(key: str, weight: str) -> float | None:
+        numerator = sum(float(item[key]) * int(item[weight]) for item in items if item.get(key) is not None)
+        denominator = sum(int(item[weight]) for item in items if item.get(key) is not None)
+        return round(numerator / denominator, 4) if denominator else None
+
+    result["mae"] = weighted("mae", "accepted")
+    result["mae_fs_pct"] = weighted("mae_fs_pct", "fs_accepted")
+    result["channel_mae"] = weighted("channel_mae", "channel_accepted")
+    result["channel_mae_fs_pct"] = weighted("channel_mae_fs_pct", "channel_fs_accepted")
+    return result
+
+
 def run_evaluation(args: argparse.Namespace) -> None:
     from gauge.config import Config
     from gauge.pipeline import GaugeReadingPipeline
@@ -362,19 +549,30 @@ def run_evaluation(args: argparse.Namespace) -> None:
     cfg = Config.load(args.config)
     gauge_type = _evaluation_type(cfg)
     pipeline = GaugeReadingPipeline(cfg)
+    pipeline.prepare(warmup=False)
     report = {
         "config": args.config or "configs/infer.yaml",
         "variant": cfg.get("variant"),
         "synth": None,
         "synth_ood": None,
+        "modes": {},
+        "summary": {},
         "real_full": None,
         "real_crops": None,
     }
-    dataset = Path(args.input)
-    report["synth"] = evaluate_synth(pipeline, dataset, "val", gauge_type=gauge_type)
-    print(f"[synth] {json.dumps(report['synth'], ensure_ascii=False)}")
-    report["synth_ood"] = evaluate_synth(pipeline, dataset, "ood", gauge_type=gauge_type)
-    print(f"[synth_ood] {json.dumps(report['synth_ood'], ensure_ascii=False)}")
+    roots = _dataset_roots(Path(args.input))
+    for mode, dataset in roots:
+        mode_result = {}
+        for split in ("val", "ood"):
+            mode_result[split] = evaluate_synth(pipeline, dataset, split, gauge_type=gauge_type)
+            print(f"[{mode}/{split}] {json.dumps(mode_result[split], ensure_ascii=False)}")
+        report["modes"][mode] = mode_result
+    if len(roots) == 1:
+        only = next(iter(report["modes"].values()))
+        report["synth"] = only["val"]
+        report["synth_ood"] = only["ood"]
+    for split in ("val", "ood"):
+        report["summary"][split] = _aggregate_evaluations([result[split] for result in report["modes"].values()])
     if DEFAULT_REAL_FULL.is_dir():
         report["real_full"] = _eval_real_full(pipeline, DEFAULT_REAL_FULL)
         print(f"[real_full] {json.dumps(report['real_full'], ensure_ascii=False)}")

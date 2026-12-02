@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gauge.core.types import DialDetection, ObbBox
+from gauge.core.types import REGION_NAMES, DialDetection, ObbBox, RegionDetection
 from tools.net.crnn import CHARSET, CrnnRecognizer, crnn_net_class
 from tools.net.vision import merge_boxes
 
@@ -42,7 +42,7 @@ class ModelRegistry:
                 )
                 recognizer._ensure_net()
             else:
-                task = {"detector": "detect", "text": "detect", "obb": "obb",
+                task = {"detector": "detect", "region": "detect", "text": "detect", "obb": "obb",
                         "pose": "pose", "classifier": "classify"}[kind]
                 self._yolo(weights, task)
             if not warmup or key in self._warmed:
@@ -50,6 +50,9 @@ class ModelRegistry:
             if kind == "detector":
                 self.detector(weights, conf=float(spec.get("conf", 0.35)),
                               imgsz=int(spec.get("imgsz", 64))).detect(image)
+            elif kind == "region":
+                self.region(weights, conf=float(spec.get("conf", 0.25)),
+                            imgsz=int(spec.get("imgsz", 64))).predict(image)
             elif kind == "text":
                 self.text(weights, conf=float(spec.get("conf", 0.25)),
                           imgsz=int(spec.get("imgsz", 64))).predict(image)
@@ -78,6 +81,9 @@ class ModelRegistry:
         return YoloDetector(
             self, weights, names=names, conf=conf, imgsz=imgsz, iou=iou, max_det=max_det
         )
+
+    def region(self, weights, names=None, conf=0.25, imgsz=1280, iou=0.5, max_det=20):
+        return YoloRegionModel(self, weights, names=names, conf=conf, imgsz=imgsz, iou=iou, max_det=max_det)
 
     def obb(self, weights, conf=0.25, imgsz=1280):
         return YoloObbModel(self, weights, conf=conf, imgsz=imgsz)
@@ -145,6 +151,46 @@ class YoloDetector:
                 crop=image[y1:y2, x1:x2].copy(),
                 cls_id=class_id,
                 gauge_type=str(gauge_type) if gauge_type is not None else None,
+            ))
+        return detections
+
+
+class YoloRegionModel:
+    def __init__(self, registry: ModelRegistry, weights, names=None, conf=0.25,
+                 imgsz=1280, iou=0.5, max_det=20):
+        self.registry = registry
+        self.weights = weights
+        self.names = list(names) if names else list(REGION_NAMES)
+        self.conf = float(conf)
+        self.imgsz = int(imgsz)
+        self.iou = float(iou)
+        self.max_det = int(max_det)
+
+    def predict(self, image: np.ndarray) -> list[RegionDetection]:
+        model = self.registry._yolo(self.weights, "detect")
+        result = model.predict(
+            image, device=self.registry.device, conf=self.conf, imgsz=self.imgsz,
+            iou=self.iou, max_det=self.max_det, verbose=False,
+        )[0]
+        boxes = result.boxes
+        if boxes is None:
+            return []
+        height, width = image.shape[:2]
+        names = result.names or {}
+        detections = []
+        for xyxy, conf, cls_id in zip(
+            boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy(), boxes.cls.cpu().numpy()
+        ):
+            x1, y1, x2, y2 = (float(value) for value in xyxy)
+            x1, y1 = max(0, int(round(x1))), max(0, int(round(y1)))
+            x2, y2 = min(width, int(round(x2))), min(height, int(round(y2)))
+            class_id = int(cls_id)
+            quantity = self.names[class_id] if 0 <= class_id < len(self.names) else names.get(class_id)
+            if quantity not in REGION_NAMES or x2 - x1 < 4 or y2 - y1 < 4:
+                continue
+            detections.append(RegionDetection(
+                bbox=np.array([x1, y1, x2, y2], dtype=float),
+                conf=float(conf), crop=image[y1:y2, x1:x2].copy(), quantity=str(quantity),
             ))
         return detections
 
@@ -238,7 +284,7 @@ class TextDetector:
 
 __all__ = [
     "CHARSET", "CrnnRecognizer", "crnn_net_class", "ModelRegistry",
-    "YoloDetector", "YoloObbModel", "YoloPoseModel", "YoloClassifier", "TextDetector",
+    "YoloDetector", "YoloRegionModel", "YoloObbModel", "YoloPoseModel", "YoloClassifier", "TextDetector",
     "YoloTrainer", "merge_boxes",
 ]
 

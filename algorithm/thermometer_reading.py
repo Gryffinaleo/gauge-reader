@@ -42,7 +42,10 @@ class ThermometerReader:
 
     def read(self, crop: np.ndarray, detection: DialDetection, ctx: BranchContext,
              trace: dict | None = None) -> DialReading:
-        reading = DialReading(gauge_type=MERCURY, branch=self.branch)
+        reading = DialReading(
+            gauge_type=MERCURY, branch=self.branch,
+            phenotype=detection.phenotype, instrument_class=detection.instrument_class,
+        )
         timings: dict = {}
         pose_weights = ctx.cfg.get("stages.thermometer.thermo_pose.weights")
         if not pose_weights or not _path(ctx, pose_weights).is_file():

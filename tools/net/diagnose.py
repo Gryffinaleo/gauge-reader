@@ -69,6 +69,15 @@ def _apply_profile(cfg: Config, profile: str) -> Config:
 
 
 def _stage_bucket(trace: dict) -> str:
+    regions = trace.get("regions")
+    if regions is not None:
+        primary = next((item for item in regions if item.get("region_id") == trace.get("region_id")), None)
+        if primary is None:
+            return "S0_region"
+        reason = str(primary.get("reason") or "").lower()
+        if primary.get("geometry") is None and "region" in reason:
+            return "S0_region"
+        trace = {**trace, **primary}
     branch = trace.get("branch")
     if branch == "digital":
         if trace.get("display_text") is None:
@@ -263,6 +272,8 @@ def run_diagnosis(args: argparse.Namespace) -> None:
                 "bbox": bbox,
                 "ratio": round(ratio, 4),
                 "stage": stage,
+                "region_count": len(reading.regions),
+                "rejected_channels": json.dumps([channel.channel_id for channel in reading.channels if channel.rejected]),
                 "geometry_method": None if dial_trace.get("geometry") is None else dial_trace["geometry"]["method"],
                 "geometry_ticks": None if dial_trace.get("geometry") is None else dial_trace["geometry"]["ticks"],
                 "pointer_method": None if dial_trace.get("pointer") is None else dial_trace["pointer"]["method"],

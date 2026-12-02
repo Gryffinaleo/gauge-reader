@@ -47,11 +47,46 @@ def draw_scale_marks(img: np.ndarray, marks: list[ScaleMark], color=(255, 120, 0
     return out
 
 
+def _draw_analog(img: np.ndarray, geometry, pose, marks, offset=(0.0, 0.0)) -> np.ndarray:
+    out = img
+    ox, oy = offset
+    if geometry is not None:
+        cx, cy = int(round(geometry.center[0] + ox)), int(round(geometry.center[1] + oy))
+        cv2.circle(out, (cx, cy), 4, (0, 200, 0), -1)
+        cv2.circle(out, (cx, cy), int(round(geometry.radius)), (0, 200, 0), 1)
+        for tick in geometry.ticks:
+            cv2.circle(out, (int(round(tick.center[0] + ox)), int(round(tick.center[1] + oy))),
+                       2, (0, 200, 0), -1)
+        center = (geometry.center[0] + ox, geometry.center[1] + oy)
+    else:
+        center = None
+    if pose is not None:
+        if pose.tip is not None and pose.tail is not None:
+            tail = (int(round(pose.tail[0] + ox)), int(round(pose.tail[1] + oy)))
+            tip = (int(round(pose.tip[0] + ox)), int(round(pose.tip[1] + oy)))
+        elif geometry is not None:
+            tail = _pt(center, pose.angle_deg, geometry.radius * 0.15)
+            tip = _pt(center, pose.angle_deg, geometry.radius * 0.95)
+        else:
+            tail = tip = None
+        if tail is not None:
+            cv2.line(out, tail, tip, (0, 0, 255), 2)
+    if center is not None:
+        for mark in marks:
+            if mark.text is None:
+                continue
+            pos = _pt(center, mark.angle_deg, geometry.radius * 0.55)
+            cv2.putText(out, mark.text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 120, 0), 1, cv2.LINE_AA)
+    return out
+
+
 def render_dial_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
-    out = draw_geometry(crop, reading.geometry)
-    out = draw_pointer(out, reading.pointer, reading.geometry)
-    center = reading.geometry.center if reading.geometry is not None else None
-    out = draw_scale_marks(out, reading.scale_marks, center=center)
+    out = crop.copy()
+    if reading.regions:
+        for region in reading.regions:
+            out = _draw_analog(out, region.geometry, region.pointer, region.scale_marks, region.crop_offset)
+    else:
+        out = _draw_analog(out, reading.geometry, reading.pointer, reading.scale_marks)
     if reading.value is not None:
         text = f"{reading.value:.3f} {reading.unit or ''}"
         color = (0, 180, 0)
@@ -64,7 +99,7 @@ def render_dial_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
 
 
 def render_reading_result(crop: np.ndarray, reading: DialReading) -> np.ndarray:
-    """Type-aware single-dial visualisation for CLI/notebook use."""
+    """Type-aware single-instrument visualisation for CLI/notebook use."""
     if reading.branch in (None, "gauge") or reading.gauge_type in (None, "analog_pointer"):
         return render_dial_result(crop, reading)
     out = crop.copy()
@@ -94,24 +129,12 @@ def render_image_result(image: np.ndarray, readings: list[DialReading],
         x1, y1, x2, y2 = (int(v) for v in det.bbox)
         cv2.rectangle(out, (x1, y1), (x2, y2), (0, 200, 255), 2)
 
-        geo = r.geometry
-        if r.pointer is not None and geo is not None:
-            if r.pointer.tip is not None and r.pointer.tail is not None:
-                p_tail = (int(r.pointer.tail[0] + ox), int(r.pointer.tail[1] + oy))
-                p_tip = (int(r.pointer.tip[0] + ox), int(r.pointer.tip[1] + oy))
-            else:
-                c_full = (geo.center[0] + ox, geo.center[1] + oy)
-                p_tail = _pt(c_full, r.pointer.angle_deg, geo.radius * 0.15)
-                p_tip = _pt(c_full, r.pointer.angle_deg, geo.radius * 0.95)
-            cv2.line(out, p_tail, p_tip, (0, 0, 255), 2)
-
-        if geo is not None:
-            c_full = (geo.center[0] + ox, geo.center[1] + oy)
-            for m in r.scale_marks:
-                if m.text is None:
-                    continue
-                pos = _pt(c_full, m.angle_deg, geo.radius * 0.55)
-                cv2.putText(out, m.text, pos, cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 120, 0), 1, cv2.LINE_AA)
+        if r.regions:
+            for region in r.regions:
+                offset = (ox + region.crop_offset[0], oy + region.crop_offset[1])
+                out = _draw_analog(out, region.geometry, region.pointer, region.scale_marks, offset)
+        else:
+            out = _draw_analog(out, r.geometry, r.pointer, r.scale_marks, (ox, oy))
 
         if r.display_text:
             cv2.putText(out, r.display_text, (x1, min(out.shape[0] - 6, y2 + 18)),
@@ -119,12 +142,12 @@ def render_image_result(image: np.ndarray, readings: list[DialReading],
         if r.column_top is not None:
             cv2.circle(out, (int(r.column_top[0]), int(r.column_top[1])), 5, (0, 0, 255), -1)
         if r.ok:
-            label = f"#{i} {r.value:.3f} {r.unit or ''} [{r.branch or r.gauge_type or 'gauge'}]"
+            label = f"#{i} {r.value:.3f} {r.unit or ''} [{r.phenotype or r.branch or r.gauge_type or 'gauge'}]"
             if r.pointer is not None:
                 label += f" | ang {r.pointer.angle_deg:.1f} deg"
             color = (0, 180, 0)
         else:
-            label = f"#{i} REJECT [{r.branch or r.gauge_type or 'gauge'}]"
+            label = f"#{i} REJECT [{r.phenotype or r.branch or r.gauge_type or 'gauge'}]"
             color = (0, 0, 255)
         cv2.putText(out, label, (x1, max(18, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                     color, 2, cv2.LINE_AA)

@@ -24,7 +24,7 @@ def _elapsed_ms(started: float) -> float:
 
 
 class LegacyAnalogRouter:
-    """Compatibility path when the three-class router is disabled."""
+    """Compatibility path when the neural phenotype router is disabled."""
 
     def __init__(self, cfg: Config, models=None):
         self.cfg = cfg
@@ -74,6 +74,9 @@ class GaugeReadingPipeline:
         """Preload the active branches once; safe to call before a video loop."""
         if self._prepared:
             return
+        if self.cfg.get("variant") == "classical":
+            self._prepared = True
+            return
         specs = []
         active_types = {ANALOG} if isinstance(self.router, LegacyAnalogRouter) else set(self.branches)
         if isinstance(self.router, LegacyAnalogRouter):
@@ -83,6 +86,9 @@ class GaugeReadingPipeline:
             specs.append({"kind": "detector", "weights": self.cfg.get("stages.router.weights"),
                           "imgsz": self.cfg.get("stages.router.imgsz", 64)})
         if ANALOG in active_types:
+            if self.cfg.get("variant") != "classical" and self.cfg.get("stages.region.method", "yolo") != "off":
+                specs.append({"kind": "region", "weights": self.cfg.get("stages.region.weights"),
+                              "imgsz": self.cfg.get("stages.region.imgsz", 64)})
             if self.cfg.get("variant") == "pose":
                 specs.append({"kind": "pose", "weights": self.cfg.get("stages.pose.weights"),
                               "imgsz": self.cfg.get("stages.pose.imgsz", 64)})
@@ -144,6 +150,8 @@ class GaugeReadingPipeline:
                     "bbox": [float(v) for v in detection.bbox],
                     "conf": float(detection.conf or 0.0),
                     "gauge_type": detection.gauge_type,
+                    "phenotype": detection.phenotype,
+                    "instrument_class": detection.instrument_class,
                     "cls_id": detection.cls_id,
                 }
                 for detection in detections
@@ -164,11 +172,15 @@ class GaugeReadingPipeline:
                 reading = branch.read(detection.crop, detection, self.ctx, trace=dial_trace)
             reading.detection = detection
             reading.gauge_type = detection.gauge_type or reading.gauge_type
+            reading.phenotype = detection.phenotype or reading.phenotype
+            reading.instrument_class = detection.instrument_class or reading.instrument_class
             reading.route_conf = float(detection.conf or 0.0)
             if trace is not None:
                 dial_trace["bbox"] = [float(v) for v in detection.bbox]
                 dial_trace["conf"] = float(detection.conf or 0.0)
                 dial_trace["gauge_type"] = detection.gauge_type
+                dial_trace["phenotype"] = detection.phenotype
+                dial_trace["instrument_class"] = detection.instrument_class
                 dial_trace["branch"] = reading.branch
                 trace["dials"].append(dial_trace)
             readings.append(reading)

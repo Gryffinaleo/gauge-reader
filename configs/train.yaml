@@ -1,82 +1,76 @@
-# Training config for `python main.py train` and `python main.py val`.
-# This file is the single source of truth for every training hyperparameter;
-# the CLI only selects the task and optionally overrides data/config paths.
-# Task names are default run names; trainer mappings live in tools.net.training.
-# Run artifacts always go under `project` / `val_project`; the default Ultralytics
-# `runs/` directory is never used.
+# `python main.py train` prepares only the required derived assets and trains all tasks.
+# Use --task for one task and --data only for a single-task dataset override.
 device: cpu
 project: outputs/train
 val_project: outputs/val
+run_group: multi-synthg
 epochs: 100
-batch: -1            # YOLO: -1 = auto; CRNN: <=0 = 64
+batch: -1
 imgsz: 1280
 workers: 4
 seed: 0
 patience: 50
 
-# Per-task defaults. `text` trains a detect model for scale text boxes, so its
-# trainer is `detect` while its own output name stays `text`.
+dataset:
+  # Without GAUGE_DATASET_ROOT, the resolver uses the repository's dataset directory.
+  root: ${GAUGE_DATASET_ROOT}
+  derived_root: outputs/datasets/multi-synthg
+  crop_margin: 0.02
+
 tasks:
   detect:
     model: weights/yolo26n.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/detect.yaml
     augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.4, hsv_v: 0.5}
+
+  router:
+    model: weights/yolo26n.pt
+    augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.3, hsv_v: 0.5}
+
+  region:
+    model: weights/yolo26n.pt
+    augment: {degrees: 180, fliplr: 0.5, scale: 0.5, translate: 0.08, perspective: 0.001, mosaic: 0.5, close_mosaic: 15, erasing: 0.2, hsv_v: 0.4}
 
   obb:
     model: weights/yolo26n-obb.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/obb.yaml
     augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.3, hsv_v: 0.5}
 
   pose:
     model: weights/yolo26n-pose.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/pose.yaml
     degrees: 30
     fliplr: 0.0
     augment: {scale: 0.6, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   text:
     model: weights/yolo26n.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/text.yaml
     augment: {degrees: 180, fliplr: 0.0, scale: 0.7, translate: 0.15, perspective: 0.0005, mosaic: 0.5, close_mosaic: 10, erasing: 0.2, hsv_v: 0.5}
-
-  router:
-    model: weights/yolo26n.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/router-all/router.yaml
-    augment: {degrees: 180, fliplr: 0.5, scale: 0.7, translate: 0.1, perspective: 0.001, mosaic: 1.0, close_mosaic: 15, erasing: 0.3, hsv_v: 0.5}
 
   screen:
     model: weights/yolo26n-pose.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/digital/screen.yaml
     degrees: 0
     fliplr: 0.0
     augment: {scale: 0.5, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   thermo_pose:
     model: weights/yolo26n-pose.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/thermometer/thermo_pose.yaml
     degrees: 10
     fliplr: 0.0
     augment: {scale: 0.5, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
-  unit:
-    model: weights/yolo26n-cls.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/digital/unit
-    epochs: 30
-    batch: 64
-
-  range:
-    model: weights/yolo26n-cls.pt
-    data: ${GAUGE_DATASET_ROOT}/data/export/thermometer/range
-    epochs: 30
-    batch: 64
-
   crnn:
-    data: ${GAUGE_DATASET_ROOT}/data/export/crnn
     epochs: 20
     batch: 128
     input_height: 32
     input_width: 128
     lr: 0.001
     weight_decay: 0.0001
-    weights_out: outputs/train/crnn/best.pt
     augment: {brightness: 0.25, contrast: 0.25, blur: 0.3, noise: 0.2, jpeg: 0.3, rotate: 0.3}
+
+  unit:
+    model: weights/yolo26n-cls.pt
+    epochs: 30
+    batch: 64
+
+  range:
+    model: weights/yolo26n-cls.pt
+    epochs: 30
+    batch: 64

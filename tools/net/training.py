@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -14,19 +15,21 @@ from tools.net.cli import add_training_data
 
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TRAIN_TASKS = (
-    "detect", "obb", "pose", "text", "router", "crnn",
-    "screen", "thermo_pose", "unit", "range",
+    "detect", "router", "region", "obb", "pose", "text",
+    "screen", "thermo_pose", "crnn", "unit", "range",
 )
+CLI_TRAIN_TASKS = ("all", *TRAIN_TASKS)
 TRAINER_BY_TASK = {
     "text": "detect",
     "router": "detect",
+    "region": "detect",
     "screen": "pose",
     "thermo_pose": "pose",
     "unit": "classify",
     "range": "classify",
 }
 TASK_DIR_NAMES = {
-    "detect", "obb", "pose", "text", "router", "crnn",
+    "detect", "obb", "pose", "text", "router", "region", "crnn",
     "screen", "thermo_pose", "unit", "range",
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +52,7 @@ def load_training_config(path: str | Path | None) -> dict:
 def training_defaults(config: dict, task: str) -> dict:
     """Merge global training defaults with the per-task block."""
     defaults = {key: config.get(key) for key in GLOBAL_OPTION_KEYS}
+    defaults["run_group"] = config.get("run_group")
     if task == "auto":
         return defaults
     tasks = config.get("tasks") or {}
@@ -165,6 +169,8 @@ def _training_layout(args: argparse.Namespace, defaults: dict):
     dataset = _dataset_name(args)
     if not dataset and defaults.get("dataset"):
         dataset = sanitize_model_name(str(defaults["dataset"]))
+    if not dataset and defaults.get("run_group"):
+        dataset = sanitize_model_name(str(defaults["run_group"]))
     project = repo_path(pick_option(getattr(args, "project", None), defaults, "project") or "outputs/train")
     val_project = repo_path(defaults.get("val_project") or "outputs/val")
     if dataset:
@@ -189,10 +195,9 @@ def _validation_weights(args: argparse.Namespace, defaults: dict) -> Path:
 def _crnn_weights_out(args: argparse.Namespace, defaults: dict) -> Path:
     if getattr(args, "weights_out", None):
         return repo_path(args.weights_out)
-    dataset = _dataset_name(args)
+    dataset, project, _val_project, _name = _training_layout(args, defaults)
     if dataset:
-        project = repo_path(defaults.get("project") or "outputs/train")
-        return project / dataset / "crnn" / "best.pt"
+        return project / "crnn" / "best.pt"
     return repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
 
 
@@ -206,6 +211,51 @@ def validate_task(task: str, **overrides):
     return _validate(_apply_options(_training_options(task), overrides))
 
 
+def _ensure_task_data(args: argparse.Namespace, config: dict, defaults: dict) -> None:
+    if args.task == "auto" or args.data is not None or defaults.get("data") is not None:
+        return
+    from tools.net.datasets import prepare_training_data
+
+    args.data = str(prepare_training_data(config, [args.task])[args.task])
+
+
+def _preflight_models(config: dict, tasks: list[str]) -> None:
+    missing = []
+    for task in tasks:
+        model = training_defaults(config, task).get("model")
+        if model and str(model).startswith("weights/") and not repo_path(model).is_file():
+            missing.append(str(repo_path(model)))
+    if missing:
+        raise FileNotFoundError("base model weights not found: " + ", ".join(sorted(set(missing))))
+
+
+def run_training_tasks(task: str, config: str | None, data: str | None, validate: bool) -> int:
+    if task == "all" and data is not None:
+        raise SystemExit("--data requires a single --task; it cannot override every dataset in an all-task run")
+    tasks = list(TRAIN_TASKS if task == "all" else [task])
+    loaded = load_training_config(config)
+    auto_tasks = [name for name in tasks if training_defaults(loaded, name).get("data") is None]
+    prepared = {}
+    if data is None and auto_tasks:
+        from tools.net.datasets import prepare_training_data
+
+        prepared = prepare_training_data(loaded, auto_tasks)
+    _preflight_models(loaded, tasks)
+    for name in tasks:
+        options = _training_options(name)
+        options.config = str(config or DEFAULT_TRAIN_CONFIG)
+        if data is not None:
+            options.data = data
+        elif name in prepared:
+            options.data = str(prepared[name])
+        print(f"=== {'train' if validate else 'val'} task={name} ===", flush=True)
+        if validate:
+            _train(options)
+        else:
+            _validate(options)
+    return 0
+
+
 def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
     options = _training_options(args.task)
     for key in ("config", "data"):
@@ -216,25 +266,23 @@ def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def _run_train_command(args: argparse.Namespace) -> int:
-    _train(_collect_cli_options(args))
-    return 0
+    return run_training_tasks(args.task, args.config, args.data, validate=True)
 
 
 def _run_val_command(args: argparse.Namespace) -> int:
-    _validate(_collect_cli_options(args))
-    return 0
+    return run_training_tasks(args.task, args.config, args.data, validate=False)
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("train", help="Train a YOLO / text / router / CRNN task")
-    parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
+    parser = sub.add_parser("train", help="Train all networks or one selected task")
+    parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
     add_training_data(parser)
     parser.set_defaults(func=_run_train_command)
 
 
 def add_val_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("val", help="Validate a trained task")
-    parser.add_argument("--task", required=True, choices=TRAIN_TASKS)
+    parser = sub.add_parser("val", help="Validate all networks or one selected task")
+    parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
     add_training_data(parser)
     parser.set_defaults(func=_run_val_command)
 
@@ -578,6 +626,10 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
     best = project / name / "weights" / "best.pt"
     trainer.validate(data_root, str(best), imgsz=imgsz, batch=batch,
                      project=str(val_project), name=name)
+    classes = data_root / "classes.json"
+    if not classes.is_file():
+        raise FileNotFoundError(f"classification metadata not found: {classes}")
+    shutil.copyfile(classes, project / name / "classes.json")
     print(f"classification checkpoint: {best}")
     return best
 
@@ -608,6 +660,7 @@ def _classify_validate(args: argparse.Namespace, defaults: dict):
 def _train(args: argparse.Namespace) -> Path:
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
+    _ensure_task_data(args, config, defaults)
     if args.task == "crnn":
         return _crnn_train(args, defaults)
     if args.task in ("unit", "range"):
@@ -692,6 +745,7 @@ def _train(args: argparse.Namespace) -> Path:
 def _validate(args: argparse.Namespace):
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
+    _ensure_task_data(args, config, defaults)
     if args.task == "crnn":
         return _crnn_validate(args, defaults)
     if args.task in ("unit", "range"):

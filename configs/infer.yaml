@@ -1,30 +1,33 @@
-# Runtime defaults live in gauge.config.DEFAULTS. Keep only selectors,
-# deployment paths and effective overrides in this file.
+# Runtime defaults live in gauge.config.DEFAULTS. This file selects variants and deployment artifacts.
 variant: obb            # obb | obb_circle | pose | classical
 device: cpu             # cpu | cuda | xpu | GPU index
 
-# Diagnostics paths, when set, are relative to the repository root.
+input:
+  crop_mode: false
+  gauge_type: null      # analog_pointer | digital_display | liquid_column | null
+
 diagnose:
   profile: default      # default | real | real-aggressive
-  detect_labels: null   # optional YOLO detect label directory
-  gt_csv: null          # optional reading ground-truth CSV
+  detect_labels: null
+  gt_csv: null
 evaluation:
   type: null            # analog_pointer | digital_display | liquid_column | null
 
 variants:
-  obb:                  # OBB ticks with ellipse geometry
+  obb:
     stages:
       geometry: {method: ellipse_fit}
-  obb_circle:           # OBB ticks with circle-only geometry for A/B evaluation
+  obb_circle:
     stages:
       geometry: {method: circle_fit}
-  pose:                 # Pose keypoints with ellipse geometry and tip/tail pointer
+  pose:
     stages:
       geometry: {method: pose}
       pointer: {method: pose}
-  classical:            # No neural networks: Hough geometry and registry scale
+  classical:
     stages:
       router: {method: "off"}
+      region: {method: "off"}
       detect: {method: hough}
       geometry: {method: hough}
       pointer: {method: polar_projection}
@@ -34,33 +37,36 @@ variants:
 stages:
   router:
     method: yolo
-    weights: outputs/train/router-all/router/weights/best.pt
+    weights: outputs/train/multi-synthg/router/weights/best.pt
+
+  region:
+    method: yolo
+    weights: outputs/train/multi-synthg/region/weights/best.pt
 
   digital:
     screen:
-      weights: outputs/train/digital/screen/weights/best.pt
+      weights: outputs/train/multi-synthg/screen/weights/best.pt
     crnn:
-      weights: outputs/train/digital/crnn/best.pt
+      weights: outputs/train/multi-synthg/crnn/best.pt
     unit:
-      weights: outputs/train/digital/unit/weights/best.pt
-      classes: ${GAUGE_DATASET_ROOT}/data/export/digital/unit/classes.json
+      weights: outputs/train/multi-synthg/unit/weights/best.pt
+      classes: outputs/train/multi-synthg/unit/classes.json
+      required: true
 
   thermometer:
     thermo_pose:
-      weights: outputs/train/thermometer/thermo_pose/weights/best.pt
+      weights: outputs/train/multi-synthg/thermo_pose/weights/best.pt
     range:
-      weights: outputs/train/thermometer/range/weights/best.pt
-      classes: ${GAUGE_DATASET_ROOT}/data/export/thermometer/range/classes.json
+      weights: outputs/train/multi-synthg/range/weights/best.pt
+      classes: outputs/train/multi-synthg/range/classes.json
 
   obb:
-    weights: outputs/train/gauge/obb/weights/best.pt
+    weights: outputs/train/multi-synthg/obb/weights/best.pt
   pose:
-    weights: outputs/train/gauge/pose/weights/best.pt
+    weights: outputs/train/multi-synthg/pose/weights/best.pt
 
-  # The base geometry keeps the standalone GUI compatible; variants override it.
   geometry: {method: circle_fit}
   pointer: {min_conf: 0.2}
-
   scale:
-    weights: outputs/train/gauge/crnn/best.pt
-    text_weights: outputs/train/gauge/text/weights/best.pt
+    weights: outputs/train/multi-synthg/crnn/best.pt
+    text_weights: outputs/train/multi-synthg/text/weights/best.pt
