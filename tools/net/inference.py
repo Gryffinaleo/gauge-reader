@@ -7,6 +7,7 @@ import json
 import time
 from pathlib import Path
 
+from gauge.core.types import PHENOTYPE_NAMES
 from tools.net.cli import add_config, add_input, add_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +89,7 @@ def reading_row(name: str, idx: int, reading) -> dict:
         "value": None if reading.value is None else round(reading.value, 4),
         "unit": reading.unit,
         "rejected": reading.rejected,
+        "partial": reading.partial,
         "reason": reading.reason,
         "conf": None if reading.detection is None or reading.detection.conf is None
                 else round(reading.detection.conf, 4),
@@ -105,6 +107,7 @@ def reading_row(name: str, idx: int, reading) -> dict:
 
 
 def run_inference(args: argparse.Namespace) -> None:
+    started = time.perf_counter()
     from gauge.config import Config
     from gauge.core.imageio import imread_unicode
     from gauge.pipeline import GaugeReadingPipeline
@@ -118,21 +121,27 @@ def run_inference(args: argparse.Namespace) -> None:
     gauge_type = cfg.get("input.gauge_type")
     if gauge_type not in (None, "analog_pointer", "digital_display", "liquid_column"):
         raise SystemExit(f"invalid input.gauge_type: {gauge_type!r}")
+    phenotype = cfg.get("input.phenotype")
+    if phenotype not in (None, *PHENOTYPE_NAMES):
+        raise SystemExit(f"invalid input.phenotype: {phenotype!r}")
     pipeline = GaugeReadingPipeline(cfg)
     images = collect_images(input_path)
     if not images:
         raise SystemExit(f"Input directory contains no images: {input_path}")
     pipeline.prepare(warmup=bool(cfg.get("input.warmup", False)))
+    startup_s = time.perf_counter() - started
 
     rows, details, t0 = [], [], time.perf_counter()
+    processed = 0
     for i, img_path in enumerate(images):
         image = imread_unicode(img_path)
         if image is None:
             print(f"warning: Failed to read {img_path}, skipping")
             continue
+        processed += 1
         t_img = time.perf_counter()
         readings = (
-            [pipeline.read_crop(image, gauge_type=gauge_type)]
+            [pipeline.read_crop(image, gauge_type=gauge_type, phenotype=phenotype)]
             if crop_mode else pipeline.read_image(image)
         )
         if i % 10 == 0 or i == len(images) - 1:
@@ -174,8 +183,12 @@ def run_inference(args: argparse.Namespace) -> None:
         writer.writeheader()
         writer.writerows(rows)
     (out_dir / "results.json").write_text(
-        json.dumps({"rows": rows, "details": details, "elapsed_s": round(elapsed, 2)},
-                   ensure_ascii=False, indent=1), encoding="utf-8")
+        json.dumps({
+            "rows": rows, "details": details, "elapsed_s": round(elapsed, 2),
+            "startup_s": round(startup_s, 3), "total_s": round(time.perf_counter() - started, 3),
+            "inputs": len(images), "images": processed, "skipped_images": len(images) - processed,
+            "dials": len(rows), "images_per_s": round(processed / elapsed, 3) if elapsed > 0 else 0.0,
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
 
     failure_rate = 1 - accepted / len(rows) if rows else 0.0
     print(f"Processing {len(images)} images ({len(rows)} dials), succeeded {accepted}, "

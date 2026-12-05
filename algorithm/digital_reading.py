@@ -10,6 +10,7 @@ import numpy as np
 
 from algorithm.base import BranchContext
 from algorithm.regions import quantity_for_unit
+from gauge.config import phenotype_setting
 from gauge.core.types import DIGITAL, ChannelReading, DialDetection, DialReading
 from tools.net.vision import quad_is_valid, warp_quad
 
@@ -51,7 +52,20 @@ class DigitalReader:
             phenotype=detection.phenotype, instrument_class=detection.instrument_class,
         )
         timings: dict = {}
-        screen_weights = ctx.cfg.get("stages.digital.screen.weights")
+        try:
+            screen_weights = phenotype_setting(
+                ctx.cfg, "stages.digital.screen.weights", detection.phenotype)
+            crnn_weights = phenotype_setting(
+                ctx.cfg, "stages.digital.crnn.weights", detection.phenotype)
+            unit_weights = phenotype_setting(
+                ctx.cfg, "stages.digital.unit.weights", detection.phenotype)
+            unit_classes = phenotype_setting(
+                ctx.cfg, "stages.digital.unit.classes", detection.phenotype)
+        except ValueError as exc:
+            reading.rejected = True
+            reading.reason = str(exc)
+            self._trace(trace, reading, timings)
+            return reading
         if not screen_weights or not _path(ctx, screen_weights).is_file():
             reading.rejected = True
             reading.reason = "digital screen model missing"
@@ -76,7 +90,6 @@ class DigitalReader:
             self._trace(trace, reading, timings)
             return reading
 
-        crnn_weights = ctx.cfg.get("stages.digital.crnn.weights")
         if not crnn_weights or not _path(ctx, crnn_weights).is_file():
             reading.rejected = True
             reading.reason = "digital CRNN model missing"
@@ -111,18 +124,25 @@ class DigitalReader:
             return reading
         reading.value = float(normalized)
 
-        unit_weights = ctx.cfg.get("stages.digital.unit.weights")
         if unit_weights and _path(ctx, unit_weights).is_file():
             t0 = time.perf_counter()
-            slug, unit_conf = ctx.models.classifier(unit_weights).predict(crop)
+            prediction = ctx.models.classifier(
+                unit_weights, imgsz=ctx.cfg.get("stages.digital.unit.imgsz", 1280)
+            ).predict_details(crop)
             timings["unit_ms"] = _elapsed_ms(t0)
-            classes = _load_classes(ctx.cfg.get("stages.digital.unit.classes"))
-            entry = classes.get(slug) if slug else None
+            reading.unit_conf = float(prediction.confidence)
+            if (prediction.confidence < float(ctx.cfg.get("stages.digital.unit.min_conf", 0.0))
+                    or prediction.margin < float(ctx.cfg.get("stages.digital.unit.min_margin", 0.0))):
+                reading.rejected = True
+                reading.reason = "digital unit confidence or margin too low"
+                self._trace(trace, reading, timings)
+                return reading
+            classes = _load_classes(unit_classes)
+            entry = classes.get(prediction.name) if prediction.name else None
             if isinstance(entry, dict):
                 reading.unit = entry.get("unit")
             elif entry:
                 reading.unit = str(entry)
-            reading.unit_conf = float(unit_conf)
         elif ctx.cfg.get("stages.digital.unit.required", False):
             reading.rejected = True
             reading.reason = "digital unit model missing"

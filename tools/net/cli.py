@@ -24,4 +24,3 @@ def add_config(parser: argparse.ArgumentParser) -> None:
 
 def add_training_data(parser: argparse.ArgumentParser) -> None:
     add_config(parser)
-    parser.add_argument("--data", default=None, help="task dataset YAML, or CRNN root directory")

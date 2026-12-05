@@ -5,6 +5,7 @@ they do not know which gauge branch is consuming the result.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -129,6 +130,10 @@ class YoloDetector:
             return []
         h, w = image.shape[:2]
         names = result.names or {}
+        if self.names is not None and names:
+            actual_names = [names.get(index) for index in range(len(names))]
+            if actual_names != self.names:
+                raise ValueError(f"checkpoint class names {actual_names} do not match configured names {self.names}")
         detections = []
         for xyxy, conf, cls_id in zip(
             boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy(), boxes.cls.cpu().numpy()
@@ -219,6 +224,14 @@ class YoloObbModel:
         ]
 
 
+@dataclass(frozen=True)
+class PosePrediction:
+    points: np.ndarray | None
+    boxes: object
+    confidence: float
+    keypoint_confidence: np.ndarray | None
+
+
 class YoloPoseModel:
     def __init__(self, registry: ModelRegistry, weights, conf=0.25, imgsz=1280):
         self.registry = registry
@@ -226,19 +239,31 @@ class YoloPoseModel:
         self.conf = float(conf)
         self.imgsz = int(imgsz)
 
-    def predict(self, crop: np.ndarray):
+    def predict_details(self, crop: np.ndarray) -> PosePrediction:
         model = self.registry._yolo(self.weights, "pose")
         result = model.predict(
             crop, device=self.registry.device, conf=self.conf, imgsz=self.imgsz, verbose=False
         )[0]
         keypoints = result.keypoints
         if keypoints is None or len(keypoints.xy) == 0:
-            return None, None, 0.0
+            return PosePrediction(None, None, 0.0, None)
         boxes = result.boxes
         scores = boxes.conf.cpu().numpy() if boxes is not None else np.ones(len(keypoints.xy))
         index = int(np.argmax(scores))
         points = keypoints.xy[index].cpu().numpy().astype(float)
-        return points, boxes, float(scores[index])
+        confidence = keypoints.conf[index].cpu().numpy().astype(float) if keypoints.conf is not None else None
+        return PosePrediction(points, boxes, float(scores[index]), confidence)
+
+    def predict(self, crop: np.ndarray):
+        prediction = self.predict_details(crop)
+        return prediction.points, prediction.boxes, prediction.confidence
+
+
+@dataclass(frozen=True)
+class ClassificationPrediction:
+    name: str | None
+    confidence: float
+    margin: float
 
 
 class YoloClassifier:
@@ -247,18 +272,26 @@ class YoloClassifier:
         self.weights = weights
         self.imgsz = int(imgsz)
 
-    def predict(self, crop: np.ndarray) -> tuple[str | None, float]:
+    def predict_details(self, crop: np.ndarray) -> ClassificationPrediction:
         model = self.registry._yolo(self.weights, "classify")
         result = model.predict(
             crop, device=self.registry.device, imgsz=self.imgsz, verbose=False
         )[0]
         probs = result.probs
         if probs is None:
-            return None, 0.0
-        index = int(probs.top1)
+            return ClassificationPrediction(None, 0.0, 0.0)
+        values = probs.data.cpu().numpy()
+        order = np.argsort(values)[::-1]
+        index = int(order[0])
         names = result.names or {}
-        name = names.get(index) if isinstance(names, dict) else None
-        return (str(name) if name is not None else None), float(probs.top1conf)
+        name = names.get(index) if isinstance(names, dict) else names[index]
+        confidence = float(values[index])
+        margin = confidence - float(values[order[1]]) if len(order) > 1 else confidence
+        return ClassificationPrediction(str(name) if name is not None else None, confidence, margin)
+
+    def predict(self, crop: np.ndarray) -> tuple[str | None, float]:
+        prediction = self.predict_details(crop)
+        return prediction.name, prediction.confidence
 
 
 class TextDetector:
@@ -284,7 +317,9 @@ class TextDetector:
 
 __all__ = [
     "CHARSET", "CrnnRecognizer", "crnn_net_class", "ModelRegistry",
-    "YoloDetector", "YoloRegionModel", "YoloObbModel", "YoloPoseModel", "YoloClassifier", "TextDetector",
+    "YoloDetector", "YoloRegionModel", "YoloObbModel", "YoloPoseModel", "PosePrediction", "YoloClassifier",
+    "ClassificationPrediction",
+    "TextDetector",
     "YoloTrainer", "merge_boxes",
 ]
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 
 from tools.net.cli import add_training_data
+from tools.net.task_specs import CLI_DATASETS, TrainingJob, training_jobs
 
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TRAIN_TASKS = (
@@ -71,7 +72,7 @@ def pick_option(cli_value, defaults: dict, key: str):
 
 def require_option(value, label: str):
     if value is None:
-        raise SystemExit(f"missing {label}; pass it on the CLI or set it in configs/train.yaml")
+        raise SystemExit(f"missing {label}; set it in configs/train.yaml or use a Python override")
     return value
 
 
@@ -81,7 +82,7 @@ def repo_path(value: str | Path) -> Path:
     if marker in text:
         root = os.environ.get("GAUGE_DATASET_ROOT")
         if not root:
-            raise SystemExit("GAUGE_DATASET_ROOT is not set; pass --data explicitly or set it to the gauge-dataset root")
+            raise SystemExit("GAUGE_DATASET_ROOT is not set; set it to the Multi-SynthG root or configure dataset.root")
         text = text.replace(marker, root)
     path = Path(text).expanduser()
     return path if path.is_absolute() else REPO_ROOT / path
@@ -169,10 +170,12 @@ def _training_layout(args: argparse.Namespace, defaults: dict):
     dataset = _dataset_name(args)
     if not dataset and defaults.get("dataset"):
         dataset = sanitize_model_name(str(defaults["dataset"]))
-    if not dataset and defaults.get("run_group"):
-        dataset = sanitize_model_name(str(defaults["run_group"]))
     project = repo_path(pick_option(getattr(args, "project", None), defaults, "project") or "outputs/train")
     val_project = repo_path(defaults.get("val_project") or "outputs/val")
+    run_group = defaults.get("run_group")
+    if run_group:
+        project = project / sanitize_model_name(str(run_group))
+        val_project = val_project / sanitize_model_name(str(run_group))
     if dataset:
         return dataset, project / dataset, val_project / dataset, getattr(args, "name", None) or args.task
     name = getattr(args, "name", None) or defaults.get("name") or args.task
@@ -212,11 +215,13 @@ def validate_task(task: str, **overrides):
 
 
 def _ensure_task_data(args: argparse.Namespace, config: dict, defaults: dict) -> None:
-    if args.task == "auto" or args.data is not None or defaults.get("data") is not None:
+    if args.task == "auto" or args.data is not None:
+        return
+    if defaults.get("data") is not None and args.dataset is None:
         return
     from tools.net.datasets import prepare_training_data
 
-    args.data = str(prepare_training_data(config, [args.task])[args.task])
+    args.data = str(prepare_training_data(config, [args.task], dataset=args.dataset)[args.task])
 
 
 def _preflight_models(config: dict, tasks: list[str]) -> None:
@@ -229,26 +234,37 @@ def _preflight_models(config: dict, tasks: list[str]) -> None:
         raise FileNotFoundError("base model weights not found: " + ", ".join(sorted(set(missing))))
 
 
-def run_training_tasks(task: str, config: str | None, data: str | None, validate: bool) -> int:
-    if task == "all" and data is not None:
-        raise SystemExit("--data requires a single --task; it cannot override every dataset in an all-task run")
-    tasks = list(TRAIN_TASKS if task == "all" else [task])
+def run_training_tasks(task: str, config: str | None = None, dataset: str | None = None,
+                       validate: bool = False) -> int:
     loaded = load_training_config(config)
-    auto_tasks = [name for name in tasks if training_defaults(loaded, name).get("data") is None]
+    try:
+        jobs = training_jobs(task, dataset=dataset)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if dataset is None:
+        legacy_multi = [
+            job for job in jobs
+            if job.mode is not None and training_defaults(loaded, job.task).get("data") is not None
+            and len(training_jobs(job.task)) > 1
+        ]
+        if legacy_multi:
+            raise SystemExit("tasks.<task>.data is single data; remove it or select one --dataset explicitly")
     prepared = {}
-    if data is None and auto_tasks:
+    for job in jobs:
+        if dataset is None and training_defaults(loaded, job.task).get("data") is not None:
+            continue
         from tools.net.datasets import prepare_training_data
 
-        prepared = prepare_training_data(loaded, auto_tasks)
-    _preflight_models(loaded, tasks)
-    for name in tasks:
-        options = _training_options(name)
+        prepared[job] = prepare_training_data(loaded, [job.task], dataset=job.mode)[job.task]
+    _preflight_models(loaded, list(dict.fromkeys(job.task for job in jobs)))
+    for job in jobs:
+        options = _training_options(job.task)
         options.config = str(config or DEFAULT_TRAIN_CONFIG)
-        if data is not None:
-            options.data = data
-        elif name in prepared:
-            options.data = str(prepared[name])
-        print(f"=== {'train' if validate else 'val'} task={name} ===", flush=True)
+        options.dataset = job.mode
+        if job in prepared:
+            options.data = str(prepared[job])
+        suffix = f" dataset={job.mode}" if job.mode else ""
+        print(f"=== {'train' if validate else 'val'} task={job.task}{suffix} ===", flush=True)
         if validate:
             _train(options)
         else:
@@ -258,7 +274,7 @@ def run_training_tasks(task: str, config: str | None, data: str | None, validate
 
 def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
     options = _training_options(args.task)
-    for key in ("config", "data"):
+    for key in ("config", "dataset"):
         value = getattr(args, key, None)
         if value is not None:
             setattr(options, key, value)
@@ -266,17 +282,19 @@ def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def _run_train_command(args: argparse.Namespace) -> int:
-    return run_training_tasks(args.task, args.config, args.data, validate=True)
+    return run_training_tasks(args.task, args.config, dataset=args.dataset, validate=True)
 
 
 def _run_val_command(args: argparse.Namespace) -> int:
-    return run_training_tasks(args.task, args.config, args.data, validate=False)
+    return run_training_tasks(args.task, args.config, dataset=args.dataset, validate=False)
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("train", help="Train all networks or one selected task")
     parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
     add_training_data(parser)
+    parser.add_argument("--dataset", choices=CLI_DATASETS, default=None,
+                        help="configured phenotype dataset (default: all applicable datasets)")
     parser.set_defaults(func=_run_train_command)
 
 
@@ -284,6 +302,8 @@ def add_val_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("val", help="Validate all networks or one selected task")
     parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
     add_training_data(parser)
+    parser.add_argument("--dataset", choices=CLI_DATASETS, default=None,
+                        help="configured phenotype dataset (default: all applicable datasets)")
     parser.set_defaults(func=_run_val_command)
 
 
@@ -450,27 +470,62 @@ def _crnn_decode(logits, charset: str) -> list[str]:
     return results
 
 
-def _crnn_evaluate(net, loader, device, charset: str) -> tuple[float, float, int]:
+def _edit_distance(predicted: str, reference: str) -> int:
+    previous = list(range(len(reference) + 1))
+    for row, left in enumerate(predicted, 1):
+        current = [row]
+        for column, right in enumerate(reference, 1):
+            current.append(min(
+                current[-1] + 1,
+                previous[column] + 1,
+                previous[column - 1] + int(left != right),
+            ))
+        previous = current
+    return previous[-1]
+
+
+def _crnn_metrics(predictions: list[str], references: list[str]) -> dict:
+    if len(predictions) != len(references):
+        raise ValueError("CRNN predictions and references must have the same length")
+    total = len(references)
+    correct = sum(predicted == reference for predicted, reference in zip(predictions, references))
+    edits = sum(_edit_distance(predicted, reference) for predicted, reference in zip(predictions, references))
+    characters = sum(len(reference) for reference in references)
+    decimal_total = sum("." in reference for reference in references)
+    decimal_hit = sum("." in predicted for predicted, reference in zip(predictions, references) if "." in reference)
+    numeric = [index for index, reference in enumerate(references) if re.fullmatch(r"-?\d+(?:\.\d+)?", reference)]
+    units = [index for index in range(total) if index not in set(numeric)]
+
+    def group_accuracy(indices):
+        return (sum(predictions[index] == references[index] for index in indices) / len(indices)
+                if indices else None)
+
+    return {
+        "strips": total,
+        "accuracy": correct / total if total else 0.0,
+        "char_error_rate": edits / characters if characters else 0.0,
+        "decimal_recall": decimal_hit / decimal_total if decimal_total else 1.0,
+        "numeric_strips": len(numeric),
+        "numeric_accuracy": group_accuracy(numeric),
+        "unit_strips": len(units),
+        "unit_accuracy": group_accuracy(units),
+    }
+
+
+def _crnn_evaluate(net, loader, device, charset: str) -> dict:
     import torch
 
     net.eval()
-    correct = total = decimal_total = decimal_hit = 0
+    predictions, references = [], []
     with torch.no_grad():
         for images, targets, lengths in loader:
             logits = net(images.to(device)).cpu()
-            predictions = _crnn_decode(logits, charset)
+            predictions.extend(_crnn_decode(logits, charset))
             offset = 0
-            for prediction, length in zip(predictions, lengths.tolist()):
-                reference = "".join(charset[index - 1] for index in targets[offset:offset + length].tolist())
+            for length in lengths.tolist():
+                references.append("".join(charset[index - 1] for index in targets[offset:offset + length].tolist()))
                 offset += length
-                total += 1
-                correct += prediction == reference
-                if "." in reference:
-                    decimal_total += 1
-                    decimal_hit += "." in prediction
-    accuracy = correct / total if total else 0.0
-    decimal_recall = decimal_hit / decimal_total if decimal_total else 1.0
-    return accuracy, decimal_recall, total
+    return _crnn_metrics(predictions, references)
 
 
 def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
@@ -551,10 +606,14 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
         scheduler.step()
         message = f"epoch {epoch}/{epochs} loss={running / max(1, batches):.4f}"
         if val_loader is not None:
-            accuracy, decimal_recall, count = _crnn_evaluate(net, val_loader, device, charset)
-            message += f" val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f} strips={count}"
-            if accuracy > best:
-                best = accuracy
+            metrics = _crnn_evaluate(net, val_loader, device, charset)
+            message += (f" val_acc={metrics['accuracy']:.4f} cer={metrics['char_error_rate']:.4f}"
+                        f" decimal_recall={metrics['decimal_recall']:.4f} strips={metrics['strips']}")
+            for name in ("numeric", "unit"):
+                if metrics[f"{name}_accuracy"] is not None:
+                    message += f" {name}_acc={metrics[f'{name}_accuracy']:.4f}"
+            if metrics["accuracy"] > best:
+                best = metrics["accuracy"]
                 torch.save(_crnn_checkpoint(net, charset), weights_out)
         print(message)
         torch.save(_crnn_checkpoint(net, charset), weights_out.with_name("last.pt"))
@@ -589,11 +648,57 @@ def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
     state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
     net.load_state_dict(state)
     net.to(device)
-    accuracy, decimal_recall, count = _crnn_evaluate(net, loader, device, charset)
-    print(f"task=crnn device={device} split={args.split} strips={count} "
-          f"val_acc={accuracy:.4f} decimal_recall={decimal_recall:.4f}")
-    return {"split": args.split, "strips": count, "val_acc": accuracy,
-            "decimal_recall": decimal_recall}
+    metrics = _crnn_evaluate(net, loader, device, charset)
+    print(f"task=crnn device={device} split={args.split} strips={metrics['strips']} "
+          f"val_acc={metrics['accuracy']:.4f} cer={metrics['char_error_rate']:.4f} "
+          f"decimal_recall={metrics['decimal_recall']:.4f}")
+    return {"split": args.split, "val_acc": metrics["accuracy"], **metrics}
+
+
+def _classification_metrics(model, data_root: Path, split: str, device: str) -> dict:
+    split_root = data_root / split
+    confusion = {}
+    for folder in sorted(path for path in split_root.iterdir() if path.is_dir()):
+        actual = folder.name
+        confusion[actual] = {}
+        extensions = {".jpg", ".jpeg", ".png", ".bmp"}
+        for image in sorted(path for path in folder.iterdir() if path.suffix.lower() in extensions):
+            result = model.predict(str(image), device=device, verbose=False)[0]
+            index = int(result.probs.top1)
+            names = result.names or {}
+            predicted = names.get(index) if isinstance(names, dict) else names[index]
+            predicted = str(predicted) if predicted is not None else "unknown"
+            confusion[actual][predicted] = confusion[actual].get(predicted, 0) + 1
+    per_class = {}
+    recalls = []
+    for actual, predictions in confusion.items():
+        support = sum(predictions.values())
+        correct = predictions.get(actual, 0)
+        recall = correct / support if support else 0.0
+        recalls.append(recall)
+        per_class[actual] = {"support": support, "correct": correct, "recall": recall}
+    samples = sum(item["support"] for item in per_class.values())
+    correct = sum(item["correct"] for item in per_class.values())
+    return {
+        "split": split,
+        "samples": samples,
+        "accuracy": correct / samples if samples else 0.0,
+        "macro_recall": sum(recalls) / len(recalls) if recalls else None,
+        "per_class": per_class,
+        "confusion": confusion,
+    }
+
+
+def _write_classification_metrics(model, data_root: Path, output: Path, device: str,
+                                  splits: tuple[str, ...]) -> dict:
+    reports = {
+        split: _classification_metrics(model, data_root, split, device)
+        for split in splits if (data_root / split).is_dir()
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "classification_metrics.json").write_text(
+        json.dumps(reports, ensure_ascii=False, indent=1), encoding="utf-8")
+    return reports
 
 
 def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
@@ -630,6 +735,8 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
     if not classes.is_file():
         raise FileNotFoundError(f"classification metadata not found: {classes}")
     shutil.copyfile(classes, project / name / "classes.json")
+    _write_classification_metrics(
+        trainer.model, data_root, val_project / name, device, ("val", "ood"))
     print(f"classification checkpoint: {best}")
     return best
 
@@ -637,6 +744,7 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
 def _classify_validate(args: argparse.Namespace, defaults: dict):
     from ultralytics import YOLO
 
+    device = pick_option(args.device, defaults, "device") or "cpu"
     data_root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
     _dataset, _train_project, val_project, name = _training_layout(args, defaults)
     weights = _validation_weights(args, defaults)
@@ -647,12 +755,13 @@ def _classify_validate(args: argparse.Namespace, defaults: dict):
         data=str(data_root),
         imgsz=int(pick_option(args.imgsz, defaults, "imgsz") or 640),
         batch=int(pick_option(args.batch, defaults, "batch") or 8),
-        device=pick_option(args.device, defaults, "device") or "cpu",
+        device=device,
         split=args.split,
         project=str(val_project),
         name=name,
         plots=not args.no_plots,
     )
+    _write_classification_metrics(model, data_root, val_project / name, device, (args.split,))
     print(metrics)
     return metrics
 

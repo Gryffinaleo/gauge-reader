@@ -5,6 +5,7 @@ device: cpu             # cpu | cuda | xpu | GPU index
 input:
   crop_mode: false
   gauge_type: null      # analog_pointer | digital_display | liquid_column | null
+  phenotype: null       # pressure_gauge | digital_multimeter | liquid_thermometer | round_hygro | circular_hygro | digital_indicator
 
 diagnose:
   profile: default      # default | real | real-aggressive
@@ -52,13 +53,20 @@ stages:
       weights: outputs/train/multi-synthg/unit/weights/best.pt
       classes: outputs/train/multi-synthg/unit/classes.json
       required: true
+      imgsz: 1280
+      min_conf: 0.0      # calibrate on val before enabling a rejection threshold
+      min_margin: 0.0
 
   thermometer:
     thermo_pose:
       weights: outputs/train/multi-synthg/thermo_pose/weights/best.pt
+    column_axis_max_ratio: null  # optional; enable only after calibrating valid parallel-axis spacing on val
     range:
       weights: outputs/train/multi-synthg/range/weights/best.pt
       classes: outputs/train/multi-synthg/range/classes.json
+      imgsz: 1280
+      min_conf: 0.0      # calibrate on val before enabling a rejection threshold
+      min_margin: 0.0
 
   obb:
     weights: outputs/train/multi-synthg/obb/weights/best.pt

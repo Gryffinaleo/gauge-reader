@@ -8,6 +8,7 @@ import numpy as np
 
 from algorithm.base import BranchContext
 from algorithm.regions import channel_id, expected_regions, primary_quantity, unit_matches
+from gauge.config import phenotype_setting
 from gauge.core.types import (
     ANALOG,
     ChannelReading,
@@ -27,8 +28,11 @@ def _elapsed_ms(started: float) -> float:
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _weight_exists(ctx: BranchContext, key: str) -> bool:
-    value = ctx.cfg.get(key)
+def _weight_exists(ctx: BranchContext, key: str, phenotype: str | None = None) -> bool:
+    try:
+        value = phenotype_setting(ctx.cfg, key, phenotype)
+    except ValueError:
+        return False
     if not value:
         return False
     path = Path(str(value))
@@ -54,13 +58,21 @@ class GaugeReader:
                 conf=1.0, crop=crop, quantity="pressure",
             )]
         else:
-            if not _weight_exists(ctx, "stages.region.weights"):
+            try:
+                region_weights = phenotype_setting(
+                    ctx.cfg, "stages.region.weights", detection.phenotype)
+            except ValueError as exc:
+                reading.rejected = True
+                reading.reason = str(exc)
+                self._trace(reading, trace, [])
+                return reading
+            if not _weight_exists(ctx, "stages.region.weights", detection.phenotype):
                 reading.rejected = True
                 reading.reason = "analog region model missing"
                 self._trace(reading, trace, [])
                 return reading
             candidates = ctx.models.region(
-                ctx.cfg.get("stages.region.weights"),
+                region_weights,
                 names=ctx.cfg.get("stages.region.names"),
                 conf=ctx.cfg.get("stages.region.conf", 0.25),
                 imgsz=ctx.cfg.get("stages.region.imgsz", 1280),
@@ -95,7 +107,7 @@ class GaugeReader:
                 region = rejected
                 region_trace = self._region_trace(region, {}, None)
             else:
-                region, region_trace = self._read_region(crop, candidate, ctx)
+                region, region_trace = self._read_region(crop, candidate, ctx, phenotype=detection.phenotype)
             reading.regions.append(region)
             region_traces.append(region_trace)
 
@@ -115,13 +127,14 @@ class GaugeReader:
         reading.calibration = primary_region.calibration
         reading.rejected = primary_region.channel.rejected
         reading.reason = primary_region.channel.reason
-        if not reading.rejected and any(region.channel.rejected for region in reading.regions):
+        reading.partial = not reading.rejected and any(region.channel.rejected for region in reading.regions)
+        if reading.partial:
             reading.reason = "one or more secondary channels rejected"
         self._trace(reading, trace, region_traces, primary_region)
         return reading
 
     def _read_region(self, crop: np.ndarray, detection: RegionDetection,
-                     ctx: BranchContext) -> tuple[RegionReading, dict]:
+                     ctx: BranchContext, phenotype: str | None = None) -> tuple[RegionReading, dict]:
         quantity = detection.quantity
         channel = ChannelReading(
             channel_id=channel_id(quantity), quantity=quantity,
@@ -139,22 +152,31 @@ class GaugeReader:
         timings = {}
         classical = ctx.cfg.get("variant") == "classical"
         method = ctx.cfg.get("stages.geometry.method", "ellipse_fit")
-        if not classical and method == "pose" and _weight_exists(ctx, "stages.pose.weights"):
+        model_key = "stages.pose.weights" if method == "pose" else "stages.obb.weights"
+        if not classical and not _weight_exists(ctx, model_key, phenotype):
+            return self._reject_region(
+                result, f"{model_key} missing for phenotype {phenotype or 'unknown'}", timings, ctx)
+        if not classical and method == "pose" and _weight_exists(ctx, "stages.pose.weights", phenotype):
             t0 = time.perf_counter()
-            points, _boxes, _conf = ctx.models.pose(
-                ctx.cfg.get("stages.pose.weights"),
+            prediction = ctx.models.pose(
+                phenotype_setting(ctx.cfg, "stages.pose.weights", phenotype),
                 conf=ctx.cfg.get("stages.pose.conf", 0.25),
                 imgsz=ctx.cfg.get("stages.pose.imgsz", 1280),
-            ).predict(region_crop)
+            ).predict_details(region_crop)
             timings["pose_ms"] = _elapsed_ms(t0)
+            points = prediction.points
             dial_geometry = pointer_pose = None
             if points is not None:
                 named = {
                     name: np.asarray(points[index], dtype=float)
                     for index, name in enumerate(KEYPOINT_NAMES) if index < len(points)
                 }
+                pointer_conf = prediction.confidence
+                keypoint_conf = prediction.keypoint_confidence
+                if keypoint_conf is not None and len(keypoint_conf) >= 3:
+                    pointer_conf = float(np.mean(keypoint_conf[1:3]))
                 dial_geometry = geometry_from_keypoints(named)
-                pointer_pose = pointer_from_keypoints(named)
+                pointer_pose = pointer_from_keypoints(named, confidence=pointer_conf)
             if dial_geometry is None and ctx.cfg.get("stages.pose.geometry_fallback", True):
                 t0 = time.perf_counter()
                 dial_geometry = geometry.run_geometry(region_crop, [], ctx.cfg)
@@ -165,10 +187,10 @@ class GaugeReader:
                 timings["pointer_fallback_ms"] = _elapsed_ms(t0)
         else:
             obb_boxes = []
-            if not classical and _weight_exists(ctx, "stages.obb.weights"):
+            if not classical and _weight_exists(ctx, "stages.obb.weights", phenotype):
                 t0 = time.perf_counter()
                 obb_boxes = ctx.models.obb(
-                    ctx.cfg.get("stages.obb.weights"),
+                    phenotype_setting(ctx.cfg, "stages.obb.weights", phenotype),
                     conf=ctx.cfg.get("stages.obb.conf", 0.25),
                     imgsz=ctx.cfg.get("stages.obb.imgsz", 1280),
                 ).predict(region_crop)
@@ -191,9 +213,13 @@ class GaugeReader:
 
         scale_trace = {}
         t0 = time.perf_counter()
-        marks, _source, unit = scale.run_scale_labels(
-            region_crop, dial_geometry, ctx.cfg, ctx.registry, ctx.models, trace=scale_trace,
-        )
+        try:
+            marks, _source, unit = scale.run_scale_labels(
+                region_crop, dial_geometry, ctx.cfg, ctx.registry, ctx.models, trace=scale_trace,
+                phenotype=phenotype,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            return self._reject_region(result, str(exc), timings, ctx, scale_trace)
         timings["scale_ms"] = _elapsed_ms(t0)
         result.scale_marks = marks
         if not marks:

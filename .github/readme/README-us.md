@@ -17,12 +17,12 @@ The default data root is the repository's `dataset` directory:
 ```text
 dataset/
 ├── raw/<mode>/{images,annotations}
-└── export/<mode>/{detect,pose,obb,text,router,screen,thermo_pose,crnn}
+└── export/<mode>/<task>  # only tasks required by that phenotype
 ```
 
 All seven modes are supported: `gauge`, `digital`, `thermo`, `round_hygro`, `circular_hygro`, `digital_indicator`, and `multi`. `GAUGE_DATASET_ROOT` can override the root, including a legacy gauge-dataset containing `data/raw` and `data/export`.
 
-Training internally derives missing six-phenotype, region, crop-domain pose, and unit/range labels, and merges applicable exports. Derived files are isolated under `outputs/datasets/multi-synthg/`; source assets are never rewritten and no separate preparation command is required.
+Training internally derives missing six-phenotype, region, crop-domain pose, and unit/range labels, with reading datasets isolated by phenotype. Derived files live under `outputs/datasets/multi-synthg/<mode>/`; source assets are never rewritten and no separate preparation command is required.
 
 ## Train and validate every network
 
@@ -31,19 +31,20 @@ python main.py train
 python main.py val
 ```
 
-This covers 11 tasks: generic `detect`, six-phenotype `router`, analog `region`, `obb`, `pose`, `text`, digital `screen`, `thermo_pose`, shared full-charset `crnn`, `unit`, and `range`.
+This covers 11 tasks: generic `detect`, six-phenotype `router`, analog `region`, `obb`, `pose`, `text`, digital `screen`, `thermo_pose`, full-charset `crnn`, `unit`, and `range`. Reading models are trained separately per phenotype: five CRNN variants, three OBB/Pose/Text variants, and separate digital/liquid classification assets. `multi` is excluded from reading tasks. Its native three-method router is a comparison artifact; the default production router retains six-phenotype output.
 
-For one task:
+Select a dataset first, then a task within it:
 
 ```bash
-python main.py train --task router
-python main.py val --task obb
-python main.py train --task crnn --data /path/to/crnn
+python main.py train --dataset multi --task router
+python main.py train --dataset gauge --task obb
+python main.py val --dataset gauge --task obb
+python main.py train --dataset gauge --task crnn
 ```
 
-Both commands expose only optional `--task`, `--data`, and `--config`. `--data` requires one explicit task. The `train_task()` and `validate_task()` Python override APIs remain available.
+Both commands expose only optional `--dataset`, `--task`, and `--config`. Omitting them runs every applicable combination. The former `--data` option is rejected. `train_task()` and `validate_task()` remain available and accept `dataset="gauge"` for one phenotype.
 
-Artifacts are written to `outputs/train/multi-synthg/`. YOLO weights use `<task>/weights/best.pt`, CRNN uses `crnn/best.pt`, and unit/range metadata is archived beside their weights. Missing data, base weights, or any failed task produces a non-zero exit rather than a false all-complete result.
+Artifacts are isolated under `outputs/train/multi-synthg/<mode>/`. YOLO weights use `<task>/weights/best.pt`, CRNN uses `crnn/best.pt`, and unit/range metadata is archived beside their weights. The global six-phenotype router remains at `multi-synthg/router/weights/best.pt`. Missing data, base weights, or any failed task produces a non-zero exit rather than a false all-complete result.
 
 ## Multi-stage inference
 
@@ -59,7 +60,9 @@ Digital → screen → CRNN + unit
 Liquid  → thermo_pose + range
 ```
 
-Coaxial and sub-dial thermo-hygrometers produce independent temperature and humidity channels. Primary `value/unit` fields remain compatible, `channels` contains every physical channel, and JSON `regions` contains region-level geometry, pointer, scale, calibration, and rejection details.
+Stages accept `weights_by_phenotype` for dedicated models; legacy single `weights` remain supported. A missing mapping or checkpoint rejects the reading rather than borrowing another phenotype's model.
+
+Coaxial and sub-dial thermo-hygrometers produce independent temperature and humidity channels. Primary `value/unit` fields remain compatible, `channels` contains every physical channel, and JSON `regions` contains region-level geometry, pointer, scale, calibration, and rejection details. A successful primary channel with a failed secondary channel is marked `partial: true`.
 
 `infer`, `diagnose`, and `evaluate` expose only `--input`, optional `--output`, and `--config`. Crop mode and manual algorithm override now live in YAML:
 
@@ -67,6 +70,7 @@ Coaxial and sub-dial thermo-hygrometers produce independent temperature and humi
 input:
   crop_mode: false
   gauge_type: null
+  phenotype: null  # set one of the six phenotypes for ambiguous cropped input
 ```
 
 Removed options and abbreviated long options fail explicitly. The `classical` variant remains neural-network-free and supports only the legacy single-region pressure-gauge path.

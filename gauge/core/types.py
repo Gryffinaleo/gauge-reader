@@ -181,6 +181,7 @@ class DialReading:
     channels: list[ChannelReading] = field(default_factory=list)
     regions: list[RegionReading] = field(default_factory=list)
     phenotype: str | None = None
+    partial: bool = False
 
     def add_channel(self, channel: ChannelReading) -> None:
         """Append a channel and mirror the primary value for existing consumers."""

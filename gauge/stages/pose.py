@@ -112,7 +112,7 @@ def ellipse_radius(center: np.ndarray, points: np.ndarray) -> float:
     return float(np.mean(np.hypot(z[:, 0], z[:, 1])))
 
 
-def pointer_from_keypoints(keypoints: dict) -> PointerPose | None:
+def pointer_from_keypoints(keypoints: dict, confidence: float | None = None) -> PointerPose | None:
     tip = keypoints["pointer_tip"]
     tail = keypoints["pointer_tail"]
     if np.hypot(tip[0] - tail[0], tip[1] - tail[1]) < 2.0:
@@ -123,4 +123,5 @@ def pointer_from_keypoints(keypoints: dict) -> PointerPose | None:
         tip=(float(tip[0]), float(tip[1])),
         tail=(float(tail[0]), float(tail[1])),
         method="pose",
+        conf=1.0 if confidence is None else float(confidence),
     )

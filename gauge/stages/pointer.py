@@ -3,7 +3,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from gauge.core.polar import angle_bins, ring_profile
+from gauge.core.polar import angle_bins, angle_diff_deg, ring_profile
 from gauge.core.types import CLASS_POINTER, DialGeometry, PointerPose
 from gauge.stages.geometry import angle_of_point
 
@@ -80,8 +80,10 @@ def _polar_projection(crop: np.ndarray, geometry: DialGeometry) -> PointerPose |
     if wts.sum() <= 0:
         return None
     seg = angles[window]
-    mean_ang = float(np.sum(seg * wts) / wts.sum())
-    spread = float(np.sqrt(np.sum(wts * (seg - mean_ang) ** 2) / wts.sum()))
+    offsets = np.array([angle_diff_deg(angle, angles[peak]) for angle in seg])
+    mean_offset = float(np.sum(offsets * wts) / wts.sum())
+    mean_ang = float((angles[peak] + mean_offset) % 360.0)
+    spread = float(np.sqrt(np.sum(wts * (offsets - mean_offset) ** 2) / wts.sum()))
     contrast = float((proj[peak] - proj.mean()) / max(float(proj.std()), 1e-6))
     if contrast < 1.0 or spread > 18.0:
         return None

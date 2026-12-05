@@ -6,7 +6,6 @@ from pathlib import Path
 from gauge.config import Config
 from gauge.core.types import (
     GAUGE_TYPES,
-    PHENOTYPE_NAMES,
     PHENOTYPE_TO_CLASS,
     PHENOTYPE_TO_METHOD,
     DialDetection,
@@ -18,7 +17,8 @@ class GaugeRouter:
     def __init__(self, cfg: Config, models: ModelRegistry):
         self.cfg = cfg
         self.models = models
-        self.names = list(cfg.get("stages.router.names") or PHENOTYPE_NAMES)
+        configured_names = cfg.get("stages.router.names")
+        self.names = list(configured_names) if configured_names is not None else None
         self.detector = models.detector(
             cfg.get("stages.router.weights"),
             names=self.names,

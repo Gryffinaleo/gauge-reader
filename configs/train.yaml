@@ -1,5 +1,6 @@
 # `python main.py train` prepares only the required derived assets and trains all tasks.
-# Use --task for one task and --data only for a single-task dataset override.
+# Select a Multi-SynthG dataset with --dataset, then a task within it with --task.
+# Omitting both runs the full configured task-by-dataset matrix.
 device: cpu
 project: outputs/train
 val_project: outputs/val

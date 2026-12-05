@@ -25,43 +25,15 @@ from gauge.core.types import (
     REGION_NAMES,
     ROUND_HYGRO,
 )
+from tools.net.task_specs import MULTI_ROUTER_SPEC, TASK_SPECS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MODES = (
-    "gauge", "digital", "thermo", "round_hygro", "circular_hygro", "digital_indicator", "multi",
-)
-ANALOG_MODES = ("gauge", "round_hygro", "circular_hygro", "multi")
-DIGITAL_MODES = ("digital", "digital_indicator", "multi")
-THERMO_MODES = ("thermo", "multi")
-TASK_MODES = {
-    "detect": MODES,
-    "router": MODES,
-    "region": ANALOG_MODES,
-    "obb": ANALOG_MODES,
-    "pose": ANALOG_MODES,
-    "text": ANALOG_MODES,
-    "screen": DIGITAL_MODES,
-    "thermo_pose": THERMO_MODES,
-    "crnn": MODES,
-    "unit": DIGITAL_MODES,
-    "range": THERMO_MODES,
-}
-RAW_TASKS = {"detect", "router", "region", "screen", "thermo_pose", "unit", "range"}
-EXPORT_TASKS = {"obb", "pose", "text", "crnn"}
+TASK_MODES = {name: spec.modes for name, spec in TASK_SPECS.items()}
 SPLITS = ("train", "val", "ood")
-PREPARE_VERSION = 3
+PREPARE_VERSION = 4
 REMOTE_CHARSET = "0123456789.-MPakbrC°F%Rpsigfcm²/hHVuΩμnA"
-YOLO_NAMES = {
-    "detect": ["clock"],
-    "router": list(PHENOTYPE_NAMES),
-    "region": list(REGION_NAMES),
-    "obb": ["scale", "center", "pointer"],
-    "text": ["text"],
-    "screen": ["display"],
-    "thermo_pose": ["thermometer"],
-    "pose": ["gauge"],
-}
-KPT_SHAPES = {"pose": [7, 3], "screen": [4, 3], "thermo_pose": [3, 3]}
+YOLO_NAMES = {name: list(spec.names) for name, spec in TASK_SPECS.items() if spec.names is not None}
+KPT_SHAPES = {name: list(spec.kpt_shape) for name, spec in TASK_SPECS.items() if spec.kpt_shape is not None}
 _UNIT_SLUGS = {
     "μV": "uV", "μA": "uA", "μΩ": "uOhm", "μH": "uH", "μF": "uF",
     "Ω": "Ohm", "mΩ": "mOhm", "°C": "degC", "°F": "degF",
@@ -87,20 +59,26 @@ def resolve_dataset_root(config: dict) -> Path:
     return root
 
 
-def _source_signature(root: Path, task: str) -> str:
-    digest = hashlib.sha256(f"{PREPARE_VERSION}|{task}|{root}".encode())
-    modes = TASK_MODES[task]
-    parents = ["raw" if task in RAW_TASKS else "export"]
-    for parent in parents:
-        for mode in modes:
-            base = root / parent / mode
-            if not base.exists():
-                digest.update(f"missing:{base}".encode())
-                continue
-            for path in sorted(item for item in base.rglob("*") if item.is_file()):
-                stat = path.stat()
-                relative = path.relative_to(base).as_posix()
-                digest.update(f"{relative}|{stat.st_size}|{stat.st_mtime_ns}\n".encode())
+def _task_spec(task: str, mode: str | None):
+    if task == "router" and mode == "multi":
+        return MULTI_ROUTER_SPEC
+    return TASK_SPECS[task]
+
+
+def _source_signature(root: Path, task: str, mode: str | None) -> str:
+    spec = _task_spec(task, mode)
+    digest = hashlib.sha256(f"{PREPARE_VERSION}|{task}|{mode}|{root}".encode())
+    parent = "raw" if spec.source == "derived" else "export"
+    modes = (mode,) if mode is not None else spec.modes
+    for name in modes:
+        base = root / parent / name
+        if not base.exists():
+            digest.update(f"missing:{base}".encode())
+            continue
+        for path in sorted(item for item in base.rglob("*") if item.is_file()):
+            stat = path.stat()
+            relative = path.relative_to(base).as_posix()
+            digest.update(f"{relative}|{stat.st_size}|{stat.st_mtime_ns}\n".encode())
     return digest.hexdigest()
 
 
@@ -119,8 +97,9 @@ def _write_json(path: Path, payload: dict) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def _write_yolo_yaml(root: Path, task: str) -> Path:
+def _write_yolo_yaml(root: Path, task: str, names: Sequence[str] | None = None) -> Path:
     target = root / task
+    names = list(names or YOLO_NAMES[task])
     lines = [
         f"path: {target.resolve().as_posix()}",
         "train: images/train",
@@ -131,7 +110,7 @@ def _write_yolo_yaml(root: Path, task: str) -> Path:
         shape = KPT_SHAPES[task]
         lines.extend([f"kpt_shape: [{shape[0]}, {shape[1]}]", f"flip_idx: [{', '.join(str(i) for i in range(shape[0]))}]"])
     lines.append("names:")
-    lines.extend(f"  {index}: {name}" for index, name in enumerate(YOLO_NAMES[task]))
+    lines.extend(f"  {index}: {name}" for index, name in enumerate(names))
     path = root / f"{task}.yaml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -330,12 +309,12 @@ def _thermo_line(instrument: dict, left: int, top: int, width: int, height: int)
     return " ".join(parts)
 
 
-def _build_raw_crops(root: Path, out: Path, task: str, margin: float) -> dict:
+def _build_raw_crops(root: Path, out: Path, task: str, margin: float, mode: str) -> dict:
     counts = {split: {"images": 0, "objects": 0} for split in SPLITS}
     classes = {}
     class_counts = {}
     expected_method = MERCURY if task in ("thermo_pose", "range") else DIGITAL if task in ("screen", "unit") else ANALOG
-    for mode, image_path, record in _scenes(root, TASK_MODES[task]):
+    for mode, image_path, record in _scenes(root, (mode,)):
         image = None
         for instrument in record.get("instruments") or []:
             if instrument.get("reading_method") != expected_method:
@@ -390,10 +369,10 @@ def _build_raw_crops(root: Path, out: Path, task: str, margin: float) -> dict:
     return counts
 
 
-def _build_export_merge(root: Path, out: Path, task: str) -> dict:
+def _build_export_merge(root: Path, out: Path, task: str, mode: str) -> dict:
     counts = {split: {"images": 0, "objects": 0} for split in SPLITS}
-    for mode in TASK_MODES[task]:
-        source = root / "export" / mode / task
+    for name in (mode,):
+        source = root / "export" / name / task
         if not source.is_dir():
             raise FileNotFoundError(f"exported {task} dataset not found: {source}")
         for split in SPLITS:
@@ -404,7 +383,7 @@ def _build_export_merge(root: Path, out: Path, task: str) -> dict:
                 label = source / "labels" / split / f"{image.stem}.txt"
                 if not label.is_file():
                     raise FileNotFoundError(f"exported label not found: {label}")
-                stem = f"{mode}_{image.stem}"
+                stem = f"{name}_{image.stem}"
                 _link_or_copy(image, out / task / "images" / split / f"{stem}{image.suffix.lower()}")
                 target_label = out / task / "labels" / split / f"{stem}.txt"
                 target_label.parent.mkdir(parents=True, exist_ok=True)
@@ -415,11 +394,11 @@ def _build_export_merge(root: Path, out: Path, task: str) -> dict:
     return counts
 
 
-def _build_crnn(root: Path, out: Path) -> dict:
+def _build_crnn(root: Path, out: Path, mode: str) -> dict:
     counts = {split: {"images": 0, "objects": 0} for split in SPLITS}
     rows = {split: [] for split in SPLITS}
     charset = REMOTE_CHARSET
-    for mode in MODES:
+    for mode in (mode,):
         source = root / "export" / mode / "crnn"
         if not source.is_dir():
             continue
@@ -456,7 +435,8 @@ def _build_crnn(root: Path, out: Path) -> dict:
     return counts
 
 
-def _validate_yolo(out: Path, task: str) -> None:
+def _validate_yolo(out: Path, task: str, names: Sequence[str] | None = None) -> None:
+    class_names = list(names or YOLO_NAMES[task])
     expected = {"detect": 5, "router": 5, "region": 5, "obb": 9, "text": 5}.get(task)
     if expected is None:
         expected = 5 + KPT_SHAPES[task][0] * 3
@@ -478,7 +458,7 @@ def _validate_yolo(out: Path, task: str) -> None:
                 if len(parts) != expected:
                     raise ValueError(f"invalid {task} label shape ({len(parts)} != {expected}): {label}")
                 cls = int(parts[0])
-                if not 0 <= cls < len(YOLO_NAMES[task]):
+                if not 0 <= cls < len(class_names):
                     raise ValueError(f"invalid {task} class {cls}: {label}")
                 coordinates = [float(value) for value in parts[1:]]
                 if task in KPT_SHAPES:
@@ -515,6 +495,31 @@ def _validate_crnn(out: Path) -> None:
         raise ValueError("derived CRNN training set is empty")
 
 
+def _balance_classifier_training(root: Path) -> None:
+    train = root / "train"
+    originals = {
+        folder.name: sorted(path for path in folder.iterdir() if path.is_file())
+        for folder in train.iterdir() if folder.is_dir()
+    }
+    counts = {name: len(items) for name, items in originals.items()}
+    target_count = max(counts.values(), default=0)
+    balanced = {}
+    for name, items in originals.items():
+        if not items:
+            continue
+        for index in range(target_count - len(items)):
+            source = items[index % len(items)]
+            target = source.with_name(f"{source.stem}__balance_{index}{source.suffix}")
+            _link_or_copy(source, target)
+        balanced[name] = target_count
+    path = root / "classes.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["train_class_counts"] = counts
+    payload["balanced_train_class_counts"] = balanced
+    payload["sampling"] = "balanced_train"
+    _write_json(path, payload)
+
+
 def _validate_classifier(out: Path, task: str) -> None:
     root = out / task
     payload = json.loads((root / "classes.json").read_text(encoding="utf-8"))
@@ -525,19 +530,28 @@ def _validate_classifier(out: Path, task: str) -> None:
         raise ValueError(f"derived {task} training set is empty")
 
 
-def prepare_training_data(config: dict, tasks: Sequence[str]) -> dict[str, Path]:
+def prepare_training_data(config: dict, tasks: Sequence[str], dataset: str | None = None) -> dict[str, Path]:
     unknown = set(tasks) - set(TASK_MODES)
     if unknown:
         raise ValueError(f"unknown training data task(s): {sorted(unknown)}")
-    dataset = config.get("dataset") or {}
+    dataset_config = config.get("dataset") or {}
     source = resolve_dataset_root(config)
-    out = _repo_path(dataset.get("derived_root") or "outputs/datasets/multi-synthg")
-    margin = float(dataset.get("crop_margin", 0.02))
-    out.mkdir(parents=True, exist_ok=True)
+    base_out = _repo_path(dataset_config.get("derived_root") or "outputs/datasets/multi-synthg")
     result = {}
     for task in dict.fromkeys(tasks):
+        spec = _task_spec(task, dataset)
+        if spec.global_task:
+            if dataset is not None and spec is not MULTI_ROUTER_SPEC:
+                raise ValueError(f"task '{task}' requires no dataset or the native multi router")
+        elif dataset is None:
+            raise ValueError(f"task '{task}' requires an explicit dataset")
+        elif dataset not in spec.modes:
+            raise ValueError(f"task '{task}' is not configured for dataset '{dataset}'")
+        mode = dataset if dataset is not None else None
+        out = base_out / mode if mode is not None else base_out
+        margin = float(dataset_config.get("crop_margin", spec.crop_margin))
         data_path = out / "crnn" if task == "crnn" else out / task if task in ("unit", "range") else out / f"{task}.yaml"
-        signature = _source_signature(source, task)
+        signature = _source_signature(source, task, mode)
         manifest_path = out / f"{task}.prepare.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
         expected_signature = hashlib.sha256(f"{signature}|{margin}".encode()).hexdigest()
@@ -549,31 +563,39 @@ def prepare_training_data(config: dict, tasks: Sequence[str]) -> dict[str, Path]
             shutil.rmtree(temporary)
         temporary.mkdir(parents=True)
         try:
-            if task in ("detect", "router"):
+            if spec.source == "native":
+                counts = (_build_crnn(source, temporary, mode) if task == "crnn"
+                          else _build_export_merge(source, temporary, task, mode))
+            elif task in ("detect", "router"):
                 counts = _build_full_frame(source, temporary, task)
-            elif task in ("region", "screen", "thermo_pose", "unit", "range"):
-                counts = _build_raw_crops(source, temporary, task, margin)
-            elif task in ("obb", "pose", "text"):
-                counts = _build_export_merge(source, temporary, task)
             else:
-                counts = _build_crnn(source, temporary)
+                counts = _build_raw_crops(source, temporary, task, margin, mode)
             if task == "crnn":
                 _validate_crnn(temporary)
             elif task in ("unit", "range"):
+                if task == "unit":
+                    _balance_classifier_training(temporary / task)
                 _validate_classifier(temporary, task)
             else:
-                _validate_yolo(temporary, task)
+                _validate_yolo(temporary, task, names=spec.names)
             target = out / task
             if target.exists():
                 shutil.rmtree(target)
             (temporary / task).rename(target)
             temporary.rmdir()
             if task not in ("crnn", "unit", "range"):
-                _write_yolo_yaml(out, task)
-            _write_json(manifest_path, {
-                "version": PREPARE_VERSION, "source": str(source), "signature": expected_signature,
-                "crop_margin": margin, "task": task, "counts": counts,
-            })
+                _write_yolo_yaml(out, task, names=spec.names)
+            metadata = {
+                "version": PREPARE_VERSION, "source": str(source), "source_type": spec.source,
+                "signature": expected_signature, "crop_margin": margin, "task": task, "mode": mode,
+                "domain": spec.domain, "names": list(spec.names) if spec.names is not None else None,
+                "kpt_shape": list(spec.kpt_shape) if spec.kpt_shape is not None else None,
+                "imgsz": spec.imgsz, "input_height": spec.input_height, "input_width": spec.input_width,
+                "splits": list(SPLITS), "counts": counts,
+            }
+            if task == "crnn":
+                metadata["charset"] = (target / "charset.txt").read_text(encoding="utf-8").strip()
+            _write_json(manifest_path, metadata)
         except Exception:
             if temporary.exists():
                 shutil.rmtree(temporary)

@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 from gauge.core.merge import deep_merge
-from gauge.core.types import PHENOTYPE_NAMES, REGION_NAMES, SOURCE_REGISTRY, ScaleMark
+from gauge.core.types import REGION_NAMES, SOURCE_REGISTRY, ScaleMark
 
 DEFAULT_REGISTRY_ENTRIES: dict = {
     "default": {
@@ -38,6 +38,7 @@ DEFAULT_REGISTRY_ENTRIES: dict = {
 DEFAULTS: dict = {
     "variant": "obb",
     "device": "cpu",
+    "input": {"crop_mode": False, "gauge_type": None, "phenotype": None},
     "stages": {
         "router": {
             "method": "off",
@@ -46,7 +47,7 @@ DEFAULTS: dict = {
             "imgsz": 1280,
             "iou": 0.5,
             "max_det": 30,
-            "names": list(PHENOTYPE_NAMES),
+            "names": None,
         },
         "region": {
             "method": "off",
@@ -61,12 +62,19 @@ DEFAULTS: dict = {
         "digital": {
             "screen": {"weights": None, "conf": 0.25, "imgsz": 1280},
             "crnn": {"weights": None, "input_height": 32, "input_width": 128, "min_conf": 0.0},
-            "unit": {"weights": None, "classes": None, "required": False},
+            "unit": {
+                "weights": None, "classes": None, "required": False,
+                "imgsz": 1280, "min_conf": 0.0, "min_margin": 0.0,
+            },
         },
         "thermometer": {
             "thermo_pose": {"weights": None, "conf": 0.25, "imgsz": 1280},
-            "range": {"weights": None, "classes": None},
+            "range": {
+                "weights": None, "classes": None,
+                "imgsz": 1280, "min_conf": 0.0, "min_margin": 0.0,
+            },
             "column_margin": 0.02,
+            "column_axis_max_ratio": None,
         },
         "detect": {
             "method": "yolo",
@@ -178,6 +186,21 @@ class Config(dict):
         deep_merge(data["stages"], variants[selected].get("stages", {}))
         data["variant"] = selected
         return cls(data)
+
+
+def phenotype_setting(cfg, key: str, phenotype: str | None = None, default: Any = None) -> Any:
+    mapping = cfg.get(f"{key}_by_phenotype")
+    if mapping is None:
+        return cfg.get(key, default)
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError(f"{key}_by_phenotype must be a non-empty mapping")
+    if phenotype is None:
+        if len(mapping) == 1:
+            return next(iter(mapping.values()))
+        raise ValueError(f"phenotype is required to resolve {key}")
+    if phenotype not in mapping:
+        raise ValueError(f"no {key} configured for phenotype {phenotype!r}")
+    return mapping[phenotype]
 
 
 def _expand_dataset_paths(value):

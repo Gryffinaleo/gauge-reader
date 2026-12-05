@@ -89,22 +89,23 @@ def check_variant(variant: str) -> str:
     return variant
 
 
-def default_weights(project_dir: str | Path) -> dict[str, Path]:
+def default_weights(project_dir: str | Path, mode: str | None = None) -> dict[str, Path]:
     root = Path(project_dir)
-    crnn = root / "crnn" / "best.pt"
+    task_root = root / mode if mode is not None else root
+    crnn = task_root / "crnn" / "best.pt"
     return {
         "detect": root / "detect" / "weights" / "best.pt",
         "router": root / "router" / "weights" / "best.pt",
-        "region": root / "region" / "weights" / "best.pt",
-        "obb": root / "obb" / "weights" / "best.pt",
-        "pose": root / "pose" / "weights" / "best.pt",
-        "text": root / "text" / "weights" / "best.pt",
+        "region": task_root / "region" / "weights" / "best.pt",
+        "obb": task_root / "obb" / "weights" / "best.pt",
+        "pose": task_root / "pose" / "weights" / "best.pt",
+        "text": task_root / "text" / "weights" / "best.pt",
         "crnn": crnn,
         "digital_crnn": crnn,
-        "screen": root / "screen" / "weights" / "best.pt",
-        "thermo_pose": root / "thermo_pose" / "weights" / "best.pt",
-        "unit": root / "unit" / "weights" / "best.pt",
-        "range": root / "range" / "weights" / "best.pt",
+        "screen": task_root / "screen" / "weights" / "best.pt",
+        "thermo_pose": task_root / "thermo_pose" / "weights" / "best.pt",
+        "unit": task_root / "unit" / "weights" / "best.pt",
+        "range": task_root / "range" / "weights" / "best.pt",
     }
 
 
@@ -247,20 +248,21 @@ def train_stage(*, repo: Path, task: str, **options: Any) -> Path:
     return train_task(task, **options)
 
 
-def train_all_stages(*, repo: Path, **options: Any) -> dict[str, Path]:
-    from tools.net.training import TRAIN_TASKS, train_task
+def train_all_stages(*, repo: Path, **options: Any) -> dict[tuple[str, str | None], Path]:
+    from tools.net.training import train_task, training_jobs
 
     if options.get("data") is not None:
         raise ValueError("train_all_stages uses the configured derived datasets; train one task for a data override")
     options.setdefault("config", str(repo / "configs" / "train.yaml"))
-    options["data"] = None
+    jobs = training_jobs("all", dataset=options.get("dataset"))
     results = {}
-    for task in TRAIN_TASKS:
+    for job in jobs:
         task_options = dict(options)
+        task_options["dataset"] = job.mode
         batch = task_options.get("batch")
-        if task in ("crnn", "unit", "range") and batch is not None and int(batch) <= 0:
-            task_options["batch"] = 128 if task == "crnn" else 64
-        results[task] = train_task(task, **task_options)
+        if job.task in ("crnn", "unit", "range") and batch is not None and int(batch) <= 0:
+            task_options["batch"] = 128 if job.task == "crnn" else 64
+        results[(job.task, job.mode)] = train_task(job.task, **task_options)
     return results
 
 

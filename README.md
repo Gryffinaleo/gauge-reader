@@ -32,12 +32,12 @@ pip install -r requirements.txt
 ```text
 dataset/
 ├── raw/<mode>/{images,annotations}
-└── export/<mode>/{detect,pose,obb,text,router,screen,thermo_pose,crnn}
+└── export/<mode>/<task>  # 仅包含该表型实际需要的任务
 ```
 
 支持 `gauge`、`digital`、`thermo`、`round_hygro`、`circular_hygro`、`digital_indicator`、`multi` 七种 mode。设置 `GAUGE_DATASET_ROOT` 时可指向该数据根，也兼容旧 gauge-dataset 的 `data/raw`、`data/export` 布局。
 
-`train` 会在内部生成缺少的六表型、区域、裁剪域 pose 和 unit/range 分类标签，并合并适用的原生数据。派生文件仅写入 `outputs/datasets/multi-synthg/`，不会修改原始数据或重新执行原生导出器；无需单独运行 `prepare`、`merge-router` 或 `export-classify`。
+`train` 会在内部生成缺少的六表型、区域、裁剪域 pose 和 unit/range 分类标签，并按表型读取适用的原生导出，不再跨表型合并读数训练集。派生文件仅写入 `outputs/datasets/multi-synthg/<mode>/`，不会修改原始数据或重新执行原生导出器；无需单独运行 `prepare`、`merge-router` 或 `export-classify`。
 
 ## 全部训练与验证
 
@@ -57,25 +57,29 @@ python main.py val
 | `text` | 模拟表数值与单位文本检测 |
 | `screen` | 两类数显设备屏幕四点定位 |
 | `thermo_pose` | 液柱顶点与量程端点定位 |
-| `crnn` | 全字符集数值和单位识别，两个分支共享 |
+| `crnn` | 全字符集数值和单位识别，每个适用表型独立训练 |
 | `unit` / `range` | 数显单位与液柱量程分类 |
+
+生产读数模型按表型隔离：CRNN 对应 5 套权重，OBB/Pose/Text 各 3 套，Region 3 套，Screen/Unit 各 2 套，Thermo Pose/Range 各 1 套。`multi` 不参与读数训练。默认全局 Router 使用六表型派生标签；`--dataset multi --task router` 使用原生三类算法标签，产物仅用于多表型对照，不能替代六表型生产路由。
 
 单任务调试仍使用同一入口：
 
 ```bash
-python main.py train --task router
-python main.py val --task obb
-python main.py train --task crnn --data /path/to/crnn
+python main.py train --dataset multi --task router
+python main.py train --dataset gauge --task obb
+python main.py val --dataset gauge --task obb
+python main.py train --dataset gauge --task crnn
 ```
 
-`train/val` 仅有可选的 `--task`、`--data`、`--config`。`--data` 只能配合一个明确任务，不能覆盖全量运行中的所有数据集。`train_task()`、`validate_task()` 的 Python 覆盖接口保持可用。
+`train/val` 仅有可选的 `--dataset`、`--task`、`--config`。`--dataset` 选择 Multi-SynthG 数据集，`--task` 选择该数据集支持的任务；省略两者时运行全部适用组合，省略 `--dataset` 时运行该任务的全部适用数据集。旧 `--data` 参数已移除并会明确报错。`train_task()`、`validate_task()` 的 Python 覆盖接口保持可用，可使用 `dataset="gauge"` 选择单个表型。
 
 默认产物位于：
 
 ```text
-outputs/train/multi-synthg/<task>/weights/best.pt
-outputs/train/multi-synthg/crnn/best.pt
-outputs/train/multi-synthg/{unit,range}/classes.json
+outputs/train/multi-synthg/<mode>/<task>/weights/best.pt
+outputs/train/multi-synthg/<mode>/crnn/best.pt
+outputs/train/multi-synthg/<mode>/{unit,range}/classes.json
+outputs/train/multi-synthg/router/weights/best.pt  # 全局六表型路由
 ```
 
 任何数据、基础权重或训练任务失败都会使命令非零退出，不会将部分产物宣称为全部训练完成。
@@ -96,7 +100,9 @@ python main.py infer --input /path/to/images --output outputs/run
 液柱   → thermo_pose + range
 ```
 
-共轴和子盘温湿度表分别读取 temperature 与 humidity；每个区域有几何、指针、刻度和标定结果。主通道继续镜像到顶层 `value/unit`，所有通道位于 `channels`，区域详情位于 JSON 的 `regions`。次通道失败会保留拒绝原因，不会静默丢失。
+各读数阶段可用 `weights_by_phenotype` 配置表型专用权重，键为 `pressure_gauge`、`digital_multimeter`、`liquid_thermometer`、`round_hygro`、`circular_hygro`、`digital_indicator`；旧单一 `weights` 仍用于兼容配置。缺少当前表型的映射或权重会明确拒绝，不会借用其他表型。
+
+共轴和子盘温湿度表分别读取 temperature 与 humidity；每个区域有几何、指针、刻度和标定结果。主通道继续镜像到顶层 `value/unit`，所有通道位于 `channels`，区域详情位于 JSON 的 `regions`。次通道失败时保留主通道并标记 `partial: true`，不会静默丢失失败原因。
 
 `infer`、`diagnose`、`evaluate` 均只保留 `--input`、可选 `--output` 和 `--config`。原来的 `--crop-mode`、`--gauge-type` 移至：
 
@@ -104,6 +110,7 @@ python main.py infer --input /path/to/images --output outputs/run
 input:
   crop_mode: false
   gauge_type: null
+  phenotype: null  # 裁剪输入存在多个专用模型时应显式指定六表型之一
 ```
 
 旧参数及长选项缩写会明确报错。`classical` 变体保持零神经网络，仅支持原有压力表单区域路径，不宣称支持温湿度区域识别。

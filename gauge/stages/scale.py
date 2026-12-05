@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from gauge.config import pick_entry, registry_marks
+from gauge.config import phenotype_setting, pick_entry, registry_marks
 from gauge.core.polar import angle_diff_deg, unwrap_ring
 from gauge.core.types import SOURCE_CRNN, SOURCE_NONE, SOURCE_REGISTRY, ScaleMark
 from tools.net.crnn import CHARSET, CrnnRecognizer, crnn_net_class
@@ -38,25 +38,25 @@ def _resolve(path: str | Path) -> Path:
     p = Path(path)
     return p if p.is_absolute() else _REPO_ROOT / p
 
-def _get_recognizer(cfg, models):
+def _get_recognizer(cfg, models, phenotype: str | None = None):
     return models.crnn(
-        cfg.get("stages.scale.weights"),
+        phenotype_setting(cfg, "stages.scale.weights", phenotype),
         input_height=cfg.get("stages.scale.input_height"),
         input_width=cfg.get("stages.scale.input_width"),
     )
 
-def _get_text_model(cfg, models, imgsz: int):
+def _get_text_model(cfg, models, imgsz: int, phenotype: str | None = None):
     return models.text(
-        cfg.get("stages.scale.text_weights"),
+        phenotype_setting(cfg, "stages.scale.text_weights", phenotype),
         conf=float(cfg.get("stages.scale.text_conf")),
         imgsz=int(imgsz),
     )
 
-def _required_weights(cfg) -> list[Path]:
-    weights = [_resolve(cfg.get("stages.scale.weights"))]
+def _required_weights(cfg, phenotype: str | None = None) -> list[Path]:
+    values = [phenotype_setting(cfg, "stages.scale.weights", phenotype)]
     if cfg.get("stages.scale.detector", "yolo") == "yolo":
-        weights.append(_resolve(cfg.get("stages.scale.text_weights")))
-    return weights
+        values.append(phenotype_setting(cfg, "stages.scale.text_weights", phenotype))
+    return [_resolve(value) for value in values if value]
 
 def find_label_regions(strip: np.ndarray) -> list[tuple[int, int, int, int]]:
     h, w = strip.shape[:2]
@@ -138,7 +138,8 @@ def _polar_patches(crop: np.ndarray, geometry, cfg) -> tuple[list[np.ndarray], l
     return patches, angles, ["value"] * len(patches)
 
 def _text_boxes(crop: np.ndarray, cfg, models, trace: dict | None = None,
-                scales: list[float] | None = None, merge_all: bool | None = None) -> list[list[float]]:
+                scales: list[float] | None = None, merge_all: bool | None = None,
+                phenotype: str | None = None) -> list[list[float]]:
     """Run configured detector scales through the shared model registry."""
     base_imgsz = int(cfg.get("stages.scale.text_imgsz"))
     scales = list(scales or cfg.get("stages.scale.text_multi_scale") or [1.0])
@@ -148,7 +149,7 @@ def _text_boxes(crop: np.ndarray, cfg, models, trace: dict | None = None,
     raw: list[list[float]] = []
     for factor in scales:
         imgsz = max(320, int(round(base_imgsz * float(factor))))
-        boxes = _get_text_model(cfg, models, imgsz).predict(crop)
+        boxes = _get_text_model(cfg, models, imgsz, phenotype=phenotype).predict(crop)
         if trace is not None:
             trace.setdefault("boxes_per_scale", []).append({"factor": float(factor), "count": len(boxes)})
         raw.extend(boxes)
@@ -169,10 +170,11 @@ def _text_boxes(crop: np.ndarray, cfg, models, trace: dict | None = None,
 
 def _yolo_patches(crop: np.ndarray, geometry, cfg, models,
                   trace: dict | None = None, scales: list[float] | None = None,
-                  merge_all: bool | None = None) -> tuple[list[np.ndarray], list[float], list[str]]:
+                  merge_all: bool | None = None, phenotype: str | None = None) -> tuple[list[np.ndarray], list[float], list[str]]:
     from gauge.stages.geometry import angle_of_point
 
-    boxes = _text_boxes(crop, cfg, models, trace=trace, scales=scales, merge_all=merge_all)
+    boxes = _text_boxes(
+        crop, cfg, models, trace=trace, scales=scales, merge_all=merge_all, phenotype=phenotype)
     height, width = crop.shape[:2]
     ring_in = float(cfg.get("stages.scale.text_ring_in", 0.35))
     ring_out = float(cfg.get("stages.scale.text_ring_out", 1.05))
@@ -264,10 +266,10 @@ def _prune_value_outliers(marks: list[ScaleMark]) -> list[ScaleMark]:
     return kept if len(kept) >= 3 else marks
 
 
-def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry):
+def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry, phenotype: str | None = None):
     if not patches:
         return [], None
-    recognizer = _get_recognizer(cfg, models)
+    recognizer = _get_recognizer(cfg, models, phenotype=phenotype)
     results = list(recognizer.recognize(patches))
     min_conf = float(cfg.get("stages.scale.min_conf"))
     rotate_mode = str(cfg.get("stages.scale.text_rotate", "off")).lower()
@@ -325,24 +327,27 @@ def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry):
 
 
 def _recognize_scale_marks(crop: np.ndarray, geometry, cfg, models,
-                           trace: dict | None = None) -> tuple[list[ScaleMark], str | None]:
+                           trace: dict | None = None, phenotype: str | None = None) -> tuple[list[ScaleMark], str | None]:
     detector = cfg.get("stages.scale.detector", "yolo")
     merge_all = bool(cfg.get("stages.scale.text_merge_all", False))
     configured = list(cfg.get("stages.scale.text_multi_scale") or [1.0])
     initial = configured if merge_all else [min(configured, key=lambda value: abs(float(value) - 1.0))]
     if detector == "yolo":
-        patches, angles, kinds = _yolo_patches(crop, geometry, cfg, models, trace=trace, scales=initial)
+        patches, angles, kinds = _yolo_patches(
+            crop, geometry, cfg, models, trace=trace, scales=initial, phenotype=phenotype)
     else:
         patches, angles, kinds = _polar_patches(crop, geometry, cfg)
     if trace is not None:
         trace["patches"] = len(patches)
-    marks, unit = _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry)
+    marks, unit = _recognize_patches(
+        patches, angles, kinds, cfg, models, trace, geometry, phenotype=phenotype)
     min_pairs = int(cfg.get("stages.calibration.min_pairs"))
     if detector == "yolo" and not merge_all and len(marks) < min_pairs and len(configured) > 1:
         patches, angles, kinds = _yolo_patches(
-            crop, geometry, cfg, models, trace=trace, scales=configured, merge_all=True,
+            crop, geometry, cfg, models, trace=trace, scales=configured, merge_all=True, phenotype=phenotype,
         )
-        retry_marks, retry_unit = _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry)
+        retry_marks, retry_unit = _recognize_patches(
+            patches, angles, kinds, cfg, models, trace, geometry, phenotype=phenotype)
         if len(retry_marks) > len(marks):
             marks, unit = retry_marks, unit or retry_unit
         if trace is not None:
@@ -356,7 +361,7 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg, models,
     return marks, unit
 
 def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict, models,
-                     trace: dict | None = None) -> tuple[list[ScaleMark], str, str | None]:
+                     trace: dict | None = None, phenotype: str | None = None) -> tuple[list[ScaleMark], str, str | None]:
     """Return marks, source and unit using only the shared model registry."""
     mode = cfg.get("stages.calibration.scale_source")
     engine = cfg.get("stages.scale.engine")
@@ -364,13 +369,13 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict, models,
     source = SOURCE_NONE
     unit = None
     if engine == SOURCE_CRNN and mode in ("auto", SOURCE_CRNN):
-        missing = [path for path in _required_weights(cfg) if not path.exists()]
+        missing = [path for path in _required_weights(cfg, phenotype) if not path.exists()]
         if missing:
             if mode == SOURCE_CRNN:
                 raise FileNotFoundError(f"Weight not found：{missing[0]}")
             logger.info("Weight not found, changed to reference values: %s", missing[0])
         else:
-            marks, unit = _recognize_scale_marks(crop, geometry, cfg, models, trace=trace)
+            marks, unit = _recognize_scale_marks(crop, geometry, cfg, models, trace=trace, phenotype=phenotype)
             if marks:
                 source = SOURCE_CRNN
     if not marks and mode in ("auto", SOURCE_REGISTRY):
