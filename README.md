@@ -92,6 +92,15 @@ outputs/train/multi-synthg/router/weights/best.pt  # 全局六表型路由
 
 任何数据、基础权重或训练任务失败都会使命令非零退出，不会将部分产物宣称为全部训练完成。
 
+远程 Linux 主机可使用 Screen 持续训练队列：
+
+```bash
+bash tools/screen_train.sh --dry-run  # 核对所有 dataset/task 命令
+bash tools/screen_train.sh --device cuda
+```
+
+调度器使用独立的 YOLO 与 CRNN Screen 通道，每个任务结束后立即补下一个，不按批次等待。它会在当前训练结束后启动，并检查显存；每个数据集分别记录日志和完成/失败标记。OBB/Pose 默认 300 轮，CRNN 500 轮，其他任务 200 轮；batch 分别为 8、16、8。状态写入 `outputs/train/screen/<timestamp>/status.tsv`。
+
 ## 多阶段读数与推理
 
 ```bash

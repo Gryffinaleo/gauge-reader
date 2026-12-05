@@ -54,6 +54,8 @@ python main.py train --dataset digital --task crnn --device xpu --lr 0.0005 --in
 
 Artifacts are isolated under `outputs/train/multi-synthg/<mode>/`. YOLO weights use `<task>/weights/best.pt`, CRNN uses `crnn/best.pt`, and unit/range metadata is archived beside their weights. The global six-phenotype router remains at `multi-synthg/router/weights/best.pt`. Missing data, base weights, or any failed task produces a non-zero exit rather than a false all-complete result.
 
+On a remote Linux host, `bash tools/screen_train.sh --dry-run` prints the full dataset/task matrix and `bash tools/screen_train.sh --device cuda` starts persistent YOLO and CRNN Screen queues. A completed job is replaced immediately without batch barriers. The scheduler waits for existing training, checks GPU memory, and stores per-dataset logs and status under `outputs/train/screen/<timestamp>/`. OBB/Pose use 300 epochs, CRNN uses 500 with batch 16, and other tasks use 200 with batch 8.
+
 ## Multi-stage inference
 
 ```bash
