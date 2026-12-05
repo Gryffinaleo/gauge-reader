@@ -82,6 +82,11 @@ def require_option(value, label: str):
     return value
 
 
+def _validation_batch(value) -> int:
+    batch = int(value) if value is not None else 8
+    return batch if batch > 0 else 8
+
+
 def repo_path(value: str | Path) -> Path:
     text = str(value)
     marker = "${GAUGE_DATASET_ROOT}"
@@ -793,7 +798,7 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
         **extra,
     )
     best = project / name / "weights" / "best.pt"
-    trainer.validate(data_root, str(best), imgsz=imgsz, batch=batch,
+    trainer.validate(data_root, str(best), imgsz=imgsz, batch=_validation_batch(batch),
                      project=str(val_project), name=name)
     classes = data_root / "classes.json"
     if not classes.is_file():
@@ -818,7 +823,7 @@ def _classify_validate(args: argparse.Namespace, defaults: dict):
     metrics = model.val(
         data=str(data_root),
         imgsz=int(pick_option(args.imgsz, defaults, "imgsz") or 640),
-        batch=int(pick_option(args.batch, defaults, "batch") or 8),
+        batch=_validation_batch(pick_option(args.batch, defaults, "batch")),
         device=device,
         split=args.split,
         project=str(val_project),
@@ -913,7 +918,7 @@ def _train(args: argparse.Namespace) -> Path:
         **extra,
     )
     best = project / name / "weights" / "best.pt"
-    metrics = trainer.validate(data_yaml, str(best), imgsz=imgsz, batch=batch,
+    metrics = trainer.validate(data_yaml, str(best), imgsz=imgsz, batch=_validation_batch(batch),
                                project=str(val_project), name=name)
     print(f"\nValidation metrics: {metrics}")
     return best
@@ -942,8 +947,7 @@ def _validate(args: argparse.Namespace):
         raise SystemExit(f"model task '{task}' does not match --task '{args.task}'")
     validate_training_dataset(data, task)
     imgsz = int(pick_option(args.imgsz, defaults, "imgsz") or 640)
-    batch_option = pick_option(args.batch, defaults, "batch")
-    batch = int(batch_option) if batch_option and int(batch_option) > 0 else 8
+    batch = _validation_batch(pick_option(args.batch, defaults, "batch"))
     project = _val_project
     name = val_name
     metrics = model.val(
