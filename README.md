@@ -27,7 +27,7 @@ pip install -r requirements.txt
 
 ## 数据布局
 
-默认读取仓库内的 `dataset`，与远程 Multi-SynthG 符号链接布局一致：
+默认读取仓库内的 `dataset`。也可通过 `--dataset` 直接指定 Multi-SynthG 的 `raw/<mode>` 或 `export/<mode>` 目录，程序会识别其数据根目录，无需在本机创建符号链接：
 
 ```text
 dataset/
@@ -69,9 +69,17 @@ python main.py train --dataset multi --task router
 python main.py train --dataset gauge --task obb
 python main.py val --dataset gauge --task obb
 python main.py train --dataset gauge --task crnn
+python main.py train --dataset "E:\tasks\Multi-SynthG\dataset\raw\gauge" --task crnn
 ```
 
-`train/val` 仅有可选的 `--dataset`、`--task`、`--config`。`--dataset` 选择 Multi-SynthG 数据集，`--task` 选择该数据集支持的任务；省略两者时运行全部适用组合，省略 `--dataset` 时运行该任务的全部适用数据集。旧 `--data` 参数已移除并会明确报错。`train_task()`、`validate_task()` 的 Python 覆盖接口保持可用，可使用 `dataset="gauge"` 选择单个表型。
+`train/val` 共有 `--dataset`、`--task`、`--config`。`--dataset` 选择 Multi-SynthG 数据集，`--task` 选择该数据集支持的任务；省略两者时运行全部适用组合，省略 `--dataset` 时运行该任务的全部适用数据集。旧 `--data` 参数已移除并会明确报错。`train_task()`、`validate_task()` 的 Python 覆盖接口保持可用，可使用 `dataset="gauge"` 选择单个表型。
+
+`train` 还支持 `--device cpu|cuda|xpu|cuda:0|0`，以及 `--epochs/--batch/--imgsz/--patience/--workers/--seed`；学习率与优化器覆盖项为 `--lr/--weight-decay/--lrf`，常用 YOLO 增强覆盖项为 `--degrees/--fliplr/--hsv-v/--mixup`，CRNN 输入尺寸使用 `--input-height/--input-width`。这些参数只覆盖 YAML 对应值，不改变数据集与任务的匹配关系。`val` 支持 `--device/--batch/--imgsz`。
+
+```bash
+python main.py train --dataset gauge --task obb --device cuda --epochs 200 --batch 16 --imgsz 1280
+python main.py train --dataset digital --task crnn --device xpu --lr 0.0005 --input-height 32 --input-width 128
+```
 
 默认产物位于：
 

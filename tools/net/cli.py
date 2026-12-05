@@ -22,5 +22,12 @@ def add_config(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", default=None, help="command config YAML (default: command-specific)")
 
 
+def add_device(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--device", type=str.lower, default=None, metavar="cpu|cuda|xpu|cuda:0|0",
+        help="compute device override; an integer selects the CUDA device (default: YAML)",
+    )
+
+
 def add_training_data(parser: argparse.ArgumentParser) -> None:
     add_config(parser)

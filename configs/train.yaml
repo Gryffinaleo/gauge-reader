@@ -1,6 +1,7 @@
 # `python main.py train` prepares only the required derived assets and trains all tasks.
 # Select a Multi-SynthG dataset with --dataset, then a task within it with --task.
 # Omitting both runs the full configured task-by-dataset matrix.
+# Device and hyperparameters below can be overridden explicitly by train CLI options.
 device: cpu
 project: outputs/train
 val_project: outputs/val

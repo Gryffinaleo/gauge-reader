@@ -11,8 +11,8 @@ from pathlib import Path
 
 import yaml
 
-from tools.net.cli import add_training_data
-from tools.net.task_specs import CLI_DATASETS, TrainingJob, training_jobs
+from tools.net.cli import add_device, add_training_data
+from tools.net.task_specs import TrainingJob, training_jobs
 
 ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TRAIN_TASKS = (
@@ -37,6 +37,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRAIN_CONFIG = REPO_ROOT / "configs" / "train.yaml"
 GLOBAL_OPTION_KEYS = ("device", "project", "val_project", "epochs", "batch", "imgsz",
                       "workers", "seed", "patience")
+TRAIN_OVERRIDE_KEYS = (
+    "device", "epochs", "batch", "imgsz", "patience", "workers", "seed",
+    "lr", "weight_decay", "lrf", "degrees", "fliplr", "hsv_v", "mixup",
+    "input_height", "input_width",
+)
+VAL_OVERRIDE_KEYS = ("device", "batch", "imgsz")
 
 
 def load_training_config(path: str | Path | None) -> dict:
@@ -101,7 +107,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def _training_options(task: str) -> argparse.Namespace:
-    """Fixed CLI surface: every hyperparameter comes from configs/train.yaml."""
+    """Single-job options: YAML defaults can be overridden by the CLI or Python API."""
     return argparse.Namespace(
         config=str(DEFAULT_TRAIN_CONFIG),
         task=task,
@@ -234,13 +240,23 @@ def _preflight_models(config: dict, tasks: list[str]) -> None:
         raise FileNotFoundError("base model weights not found: " + ", ".join(sorted(set(missing))))
 
 
+def _command_overrides(args: argparse.Namespace, keys: tuple[str, ...]) -> dict:
+    return {key: value for key in keys if (value := getattr(args, key, None)) is not None}
+
+
 def run_training_tasks(task: str, config: str | None = None, dataset: str | None = None,
-                       validate: bool = False) -> int:
+                       validate: bool = False, overrides: dict | None = None) -> int:
     loaded = load_training_config(config)
+    from tools.net.datasets import normalize_dataset_selector
+
     try:
+        dataset, source_root = normalize_dataset_selector(dataset)
         jobs = training_jobs(task, dataset=dataset)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    if source_root is not None:
+        loaded = dict(loaded)
+        loaded["dataset"] = {**(loaded.get("dataset") or {}), "root": str(source_root)}
     if dataset is None:
         legacy_multi = [
             job for job in jobs
@@ -261,6 +277,7 @@ def run_training_tasks(task: str, config: str | None = None, dataset: str | None
         options = _training_options(job.task)
         options.config = str(config or DEFAULT_TRAIN_CONFIG)
         options.dataset = job.mode
+        _apply_options(options, overrides or {})
         if job in prepared:
             options.data = str(prepared[job])
         suffix = f" dataset={job.mode}" if job.mode else ""
@@ -282,19 +299,45 @@ def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def _run_train_command(args: argparse.Namespace) -> int:
-    return run_training_tasks(args.task, args.config, dataset=args.dataset, validate=True)
+    return run_training_tasks(
+        args.task, args.config, dataset=args.dataset, validate=True,
+        overrides=_command_overrides(args, TRAIN_OVERRIDE_KEYS),
+    )
 
 
 def _run_val_command(args: argparse.Namespace) -> int:
-    return run_training_tasks(args.task, args.config, dataset=args.dataset, validate=False)
+    return run_training_tasks(
+        args.task, args.config, dataset=args.dataset, validate=False,
+        overrides=_command_overrides(args, VAL_OVERRIDE_KEYS),
+    )
+
+
+def _add_train_overrides(parser: argparse.ArgumentParser) -> None:
+    add_device(parser)
+    parser.add_argument("--epochs", type=int, default=None, help="training epochs (default: YAML)")
+    parser.add_argument("--batch", type=int, default=None, help="batch size; -1 keeps YOLO auto batch (default: YAML)")
+    parser.add_argument("--imgsz", type=int, default=None, help="input image size (default: YAML)")
+    parser.add_argument("--patience", type=int, default=None, help="early-stopping patience (default: YAML)")
+    parser.add_argument("--workers", type=int, default=None, help="data-loader workers (default: YAML)")
+    parser.add_argument("--seed", type=int, default=None, help="random seed (default: YAML)")
+    parser.add_argument("--lr", type=float, default=None, help="learning rate for YOLO or CRNN (default: YAML)")
+    parser.add_argument("--weight-decay", type=float, default=None, help="optimizer weight decay (default: YAML)")
+    parser.add_argument("--lrf", type=float, default=None, help="YOLO final learning-rate factor (default: YAML)")
+    parser.add_argument("--degrees", type=float, default=None, help="YOLO rotation augmentation in degrees")
+    parser.add_argument("--fliplr", type=float, default=None, help="YOLO horizontal-flip probability")
+    parser.add_argument("--hsv-v", type=float, default=None, help="YOLO HSV value augmentation")
+    parser.add_argument("--mixup", type=float, default=None, help="YOLO mixup probability")
+    parser.add_argument("--input-height", type=int, default=None, help="CRNN input height (default: YAML)")
+    parser.add_argument("--input-width", type=int, default=None, help="CRNN input width (default: YAML)")
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("train", help="Train all networks or one selected task")
     parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
     add_training_data(parser)
-    parser.add_argument("--dataset", choices=CLI_DATASETS, default=None,
-                        help="configured phenotype dataset (default: all applicable datasets)")
+    parser.add_argument("--dataset", default=None, metavar="NAME|PATH",
+                        help="Multi-SynthG dataset name or raw/export directory (default: all applicable datasets)")
+    _add_train_overrides(parser)
     parser.set_defaults(func=_run_train_command)
 
 
@@ -302,8 +345,11 @@ def add_val_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("val", help="Validate all networks or one selected task")
     parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
     add_training_data(parser)
-    parser.add_argument("--dataset", choices=CLI_DATASETS, default=None,
-                        help="configured phenotype dataset (default: all applicable datasets)")
+    parser.add_argument("--dataset", default=None, metavar="NAME|PATH",
+                        help="Multi-SynthG dataset name or raw/export directory (default: all applicable datasets)")
+    add_device(parser)
+    parser.add_argument("--batch", type=int, default=None, help="validation batch size (default: YAML)")
+    parser.add_argument("--imgsz", type=int, default=None, help="validation image size (default: YAML)")
     parser.set_defaults(func=_run_val_command)
 
 
@@ -341,7 +387,13 @@ def hardware_summary(device_str: str) -> tuple[str, str, str]:
     return cpu_name, device_str.upper(), f"{total_mem:.1f}GB"
 
 
+def device_type(name: str) -> str:
+    text = str(name).lower()
+    return "cuda" if text.isdigit() else text.split(":", 1)[0]
+
+
 def _torch_device(torch, name: str):
+    name = str(name).lower()
     if name.isdigit():
         device = torch.device("cuda", int(name))
     else:
@@ -717,6 +769,17 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
     seed = int(require_option(pick_option(args.seed, defaults, "seed"), "seed"))
     dataset, project, val_project, name = _training_layout(args, defaults)
     trainer = YoloTrainer(model_name=model_name, device=device, task="classify")
+    extra = {}
+    if args.lr is not None:
+        extra["lr0"] = float(args.lr)
+    if args.weight_decay is not None:
+        extra["weight_decay"] = float(args.weight_decay)
+    if args.lrf is not None:
+        extra["lrf"] = float(args.lrf)
+    for key in ("degrees", "fliplr", "hsv_v", "mixup"):
+        value = getattr(args, key)
+        if value is not None:
+            extra[key] = float(value)
     trainer.train(
         data_root,
         epochs=epochs,
@@ -727,6 +790,7 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
         name=name,
         workers=workers,
         seed=seed,
+        **extra,
     )
     best = project / name / "weights" / "best.pt"
     trainer.validate(data_root, str(best), imgsz=imgsz, batch=batch,
@@ -804,8 +868,8 @@ def _train(args: argparse.Namespace) -> Path:
                   else augment.get("mixup", defaults.get("mixup") or 0.0))
     lrf = float(pick_option(args.lrf, defaults, "lrf") or 0.01)
     cos_lr = bool(defaults.get("cos_lr", False))
-    amp_enabled = device != "xpu"
-    plots_enabled = device != "xpu"
+    amp_enabled = device_type(device) != "xpu"
+    plots_enabled = device_type(device) != "xpu"
     cpu, dev, mem = hardware_summary(device)
     print("=" * 60)
     print(f"Hardware: CPU={cpu}, Device={dev}, Memory={mem}")
@@ -818,6 +882,10 @@ def _train(args: argparse.Namespace) -> Path:
     print("=" * 60)
 
     extra = {"fliplr": fliplr}
+    if args.lr is not None:
+        extra["lr0"] = float(args.lr)
+    if args.weight_decay is not None:
+        extra["weight_decay"] = float(args.weight_decay)
     for key in ("scale", "translate", "perspective", "mosaic", "close_mosaic",
                 "erasing", "flipud", "hsv_h", "hsv_s", "copy_paste"):
         if key in augment:

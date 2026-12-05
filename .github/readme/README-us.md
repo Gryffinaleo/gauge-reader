@@ -20,7 +20,7 @@ dataset/
 └── export/<mode>/<task>  # only tasks required by that phenotype
 ```
 
-All seven modes are supported: `gauge`, `digital`, `thermo`, `round_hygro`, `circular_hygro`, `digital_indicator`, and `multi`. `GAUGE_DATASET_ROOT` can override the root, including a legacy gauge-dataset containing `data/raw` and `data/export`.
+All seven modes are supported: `gauge`, `digital`, `thermo`, `round_hygro`, `circular_hygro`, `digital_indicator`, and `multi`. `GAUGE_DATASET_ROOT` can override the root, including a legacy gauge-dataset containing `data/raw` and `data/export`. `--dataset` also accepts a Multi-SynthG `raw/<mode>` or `export/<mode>` directory directly, without creating symbolic links.
 
 Training internally derives missing six-phenotype, region, crop-domain pose, and unit/range labels, with reading datasets isolated by phenotype. Derived files live under `outputs/datasets/multi-synthg/<mode>/`; source assets are never rewritten and no separate preparation command is required.
 
@@ -40,9 +40,17 @@ python main.py train --dataset multi --task router
 python main.py train --dataset gauge --task obb
 python main.py val --dataset gauge --task obb
 python main.py train --dataset gauge --task crnn
+python main.py train --dataset "E:\tasks\Multi-SynthG\dataset\raw\gauge" --task crnn
 ```
 
-Both commands expose only optional `--dataset`, `--task`, and `--config`. Omitting them runs every applicable combination. The former `--data` option is rejected. `train_task()` and `validate_task()` remain available and accept `dataset="gauge"` for one phenotype.
+Both commands share optional `--dataset`, `--task`, and `--config`. Omitting dataset/task runs every applicable combination. The former `--data` option is rejected. `train_task()` and `validate_task()` remain available and accept `dataset="gauge"` for one phenotype.
+
+Training also accepts `--device cpu|cuda|xpu|cuda:0|0`, `--epochs`, `--batch`, `--imgsz`, `--patience`, `--workers`, `--seed`, `--lr`, `--weight-decay`, `--lrf`, `--degrees`, `--fliplr`, `--hsv-v`, `--mixup`, and CRNN `--input-height/--input-width`. They override YAML without changing the selected dataset/task contract. Validation accepts `--device`, `--batch`, and `--imgsz`.
+
+```bash
+python main.py train --dataset gauge --task obb --device cuda --epochs 200 --batch 16 --imgsz 1280
+python main.py train --dataset digital --task crnn --device xpu --lr 0.0005 --input-height 32 --input-width 128
+```
 
 Artifacts are isolated under `outputs/train/multi-synthg/<mode>/`. YOLO weights use `<task>/weights/best.pt`, CRNN uses `crnn/best.pt`, and unit/range metadata is archived beside their weights. The global six-phenotype router remains at `multi-synthg/router/weights/best.pt`. Missing data, base weights, or any failed task produces a non-zero exit rather than a false all-complete result.
 

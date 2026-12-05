@@ -25,7 +25,7 @@ from gauge.core.types import (
     REGION_NAMES,
     ROUND_HYGRO,
 )
-from tools.net.task_specs import MULTI_ROUTER_SPEC, TASK_SPECS
+from tools.net.task_specs import CLI_DATASETS, MULTI_ROUTER_SPEC, TASK_SPECS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASK_MODES = {name: spec.modes for name, spec in TASK_SPECS.items()}
@@ -57,6 +57,21 @@ def resolve_dataset_root(config: dict) -> Path:
     if (root / "data" / "raw").is_dir() or (root / "data" / "export").is_dir():
         return root / "data"
     return root
+
+
+def normalize_dataset_selector(value: str | Path | None) -> tuple[str | None, Path | None]:
+    if value is None or not str(value).strip():
+        return None, None
+    text = str(value)
+    if text in CLI_DATASETS:
+        return text, None
+    path = _repo_path(text).resolve()
+    if not path.is_dir():
+        raise ValueError(f"dataset must be a known name or an existing directory: {value}")
+    mode = path.name
+    if mode not in CLI_DATASETS or path.parent.name not in ("raw", "export"):
+        raise ValueError(f"dataset path must end with raw/<name> or export/<name>: {value}")
+    return mode, path.parent.parent
 
 
 def _task_spec(task: str, mode: str | None):
