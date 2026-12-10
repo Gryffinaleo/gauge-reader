@@ -7,6 +7,8 @@ are stage metrics and never claim reading accuracy.
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import time
 from collections import Counter
@@ -15,7 +17,15 @@ from pathlib import Path
 import numpy as np
 
 from gauge.core.imageio import imread_unicode
-from gauge.core.types import ObbBox
+from gauge.core.types import (
+    CIRCULAR_HYGRO,
+    DIGITAL_INDICATOR,
+    DIGITAL_MULTIMETER,
+    LIQUID_THERMOMETER,
+    PRESSURE_GAUGE,
+    ROUND_HYGRO,
+    ObbBox,
+)
 from tools.net.cli import add_config, add_input, add_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -107,6 +117,33 @@ def _reason_bucket(reason: str) -> str:
     return "other"
 
 
+SINGLE_CHANNEL_IDS = {
+    PRESSURE_GAUGE: "pressure_primary",
+    DIGITAL_MULTIMETER: "digital_reading",
+    DIGITAL_INDICATOR: "digital_reading",
+    LIQUID_THERMOMETER: "temperature",
+}
+DUAL_CHANNEL_PHENOTYPES = {ROUND_HYGRO, CIRCULAR_HYGRO}
+
+
+def predicted_channel_for_evaluation(reading, phenotype: str | None, truth_channel: dict):
+    if phenotype in SINGLE_CHANNEL_IDS:
+        if not truth_channel.get("is_primary"):
+            return None
+        expected_id = SINGLE_CHANNEL_IDS[phenotype]
+    elif phenotype in DUAL_CHANNEL_PHENOTYPES:
+        expected_id = truth_channel.get("channel_id")
+    else:
+        return None
+    candidates = [
+        channel for channel in reading.channels
+        if channel.channel_id == expected_id
+        and bool(channel.is_primary) == bool(truth_channel.get("is_primary"))
+        and channel.quantity == truth_channel.get("quantity")
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def evaluation_truth(instrument: dict) -> tuple[float | None, dict | None]:
     """Return primary-channel value and its linked scale range without dataset imports."""
     channels = instrument.get("channels") or []
@@ -124,6 +161,8 @@ def evaluation_channels(instrument: dict) -> list[tuple[dict, dict | None]]:
     scales = instrument.get("scales") or []
     result = []
     for channel in instrument.get("channels") or []:
+        if instrument.get("instrument_class") == PRESSURE_GAUGE and not channel.get("is_primary"):
+            continue
         if channel.get("value") is None:
             continue
         scale = next((item for item in scales if item.get("scale_id") == channel.get("scale_id")), None) or {}
@@ -170,21 +209,6 @@ def _reading_error(value: float, reference: float, value_range: dict | None) -> 
         return absolute, None
     span = float(value_range["max"] - value_range["min"])
     return absolute, absolute / max(span, 1e-9) * 100.0 if span > 0 else None
-
-
-def _predicted_channel(reading, truth_channel: dict, truth_count: int):
-    channels = reading.channels
-    channel_id = truth_channel.get("channel_id")
-    exact = [channel for channel in channels if channel.channel_id == channel_id]
-    if len(exact) == 1:
-        return exact[0]
-    quantity = truth_channel.get("quantity")
-    matches = [channel for channel in channels if channel.quantity == quantity]
-    if len(matches) == 1:
-        return matches[0]
-    if len(channels) == 1 and truth_count == 1:
-        return channels[0]
-    return None
 
 
 def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None, *,
@@ -291,7 +315,7 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
                     "gt": reference, "value": None, "fs_err_pct": None,
                     "rejected": True, "reason": "missing predicted channel",
                 }
-                predicted = _predicted_channel(reading, truth_channel, len(truth_channels))
+                predicted = predicted_channel_for_evaluation(reading, phenotype, truth_channel)
                 if predicted is not None:
                     channel_entry["reason"] = predicted.reason or ("rejected channel" if predicted.rejected else "")
                 if predicted is None or predicted.rejected or predicted.value is None:
@@ -394,6 +418,168 @@ def evaluate_synth(pipeline, dataset: Path, split: str, limit: int | None = None
     if collect_records:
         result["records"] = records
     return result
+
+
+def _range_class_name(value_range: dict) -> str | None:
+    if not value_range or "min" not in value_range or "max" not in value_range:
+        return None
+    vmin, vmax = float(value_range["min"]), float(value_range["max"])
+    return f"range_{vmin:g}_{vmax:g}".replace("-", "m").replace(".", "p")
+
+
+def _thermometer_stage_metrics(trace: dict, instrument: dict, truth_channel: dict,
+                               crop_origin: tuple[int, int]) -> dict:
+    indicator = next((item for item in instrument.get("indicators") or []
+                      if item.get("indicator_id") == truth_channel.get("indicator_id")), {})
+    scale = next((item for item in instrument.get("scales") or []
+                  if item.get("scale_id") == truth_channel.get("scale_id")), {})
+    expected_points = [indicator.get("column_top"), scale.get("scale_min_pt"), scale.get("scale_max_pt")]
+    predicted = (trace.get("keypoints") or {})
+    predicted_points = [predicted.get("column_top"), predicted.get("scale_min"), predicted.get("scale_max")]
+    errors = []
+    if all(expected_points) and all(predicted_points):
+        left, top = crop_origin
+        for expected, actual in zip(expected_points, predicted_points):
+            errors.append(float(np.linalg.norm(
+                np.asarray(actual, dtype=float) - (np.asarray(expected, dtype=float) - [left, top]))))
+    expected_range = _range_class_name(scale.get("range") or {})
+    predicted_range = trace.get("range_class")
+    fraction = trace.get("column_fraction")
+    expected_fraction = truth_channel.get("frac")
+    return {
+        "range_class": predicted_range, "expected_range_class": expected_range,
+        "range_correct": predicted_range == expected_range if expected_range and predicted_range else None,
+        "keypoint_mean_error": float(np.mean(errors)) if errors else None,
+        "column_fraction": fraction, "expected_fraction": expected_fraction,
+        "fraction_abs_error": abs(float(fraction) - float(expected_fraction))
+                              if fraction is not None and expected_fraction is not None else None,
+    }
+
+
+def evaluate_instrument_crops(*, pipelines: dict, dataset_root: str | Path, modes: list[str],
+                              splits: tuple[str, ...] = ("val", "ood"), limit_per_split: int = 5,
+                              crop_margin: float = 0.02) -> dict:
+    from gauge.core.imageio import imread_unicode
+    from tools.net.vision import crop_instrument, instrument_crop_rect
+
+    root = Path(dataset_root)
+    rows, samples = [], []
+    for mode in modes:
+        if mode not in pipelines:
+            raise ValueError(f"missing pipeline for dataset {mode!r}")
+        pipeline = pipelines[mode]
+        for split in splits:
+            selected = []
+            for annotation_path in sorted((root / mode / "annotations").glob("*.json")):
+                record = json.loads(annotation_path.read_text(encoding="utf-8"))
+                if record.get("split") == split:
+                    selected.append((annotation_path, record))
+            if not selected:
+                raise FileNotFoundError(f"no {split} annotations for dataset {mode!r}")
+            for annotation_path, record in selected[:limit_per_split]:
+                samples.append({
+                    "mode": mode, "split": split, "file": record["file_name"],
+                    "annotation_sha256": hashlib.sha256(annotation_path.read_bytes()).hexdigest(),
+                })
+                image = imread_unicode(root / mode / "images" / record["file_name"])
+                if image is None:
+                    raise FileNotFoundError(f"cannot read image: {root / mode / 'images' / record['file_name']}")
+                for instrument in record.get("instruments") or []:
+                    phenotype = instrument_phenotype(instrument)
+                    crop = crop_instrument(image, record, instrument, crop_margin)
+                    trace = {}
+                    reading = pipeline.read_crop(crop, phenotype=phenotype, trace=trace)
+                    crop_origin = instrument_crop_rect(record, instrument, crop_margin)[:2]
+                    truth_channels = evaluation_channels(instrument)
+                    for truth_channel, value_range in truth_channels:
+                        predicted = predicted_channel_for_evaluation(reading, phenotype, truth_channel)
+                        value = predicted.value if predicted is not None else None
+                        value_ok = predicted is not None and not predicted.rejected and value is not None
+                        unit_ok = value_ok and predicted.unit == truth_channel.get("unit")
+                        accepted = bool(value_ok and unit_ok)
+                        reference = float(truth_channel["value"])
+                        absolute = abs(float(value) - reference) if accepted else None
+                        fs_error = None
+                        if accepted and value_range and "min" in value_range and "max" in value_range:
+                            span = float(value_range["max"]) - float(value_range["min"])
+                            if span > 0:
+                                fs_error = absolute / span * 100.0
+                        if accepted:
+                            reason = ""
+                        elif predicted is None:
+                            reason = reading.reason or "strict channel contract mismatch"
+                        else:
+                            reason = predicted.reason or ("unit mismatch" if value_ok else "channel value missing")
+                        stage_metrics = (_thermometer_stage_metrics(trace, instrument, truth_channel, crop_origin)
+                                         if phenotype == LIQUID_THERMOMETER else {})
+                        rows.append({
+                            "mode": mode, "split": split, "file": record["file_name"],
+                            "phenotype": phenotype, "channel_id": truth_channel.get("channel_id"),
+                            "predicted_channel_id": predicted.channel_id if predicted is not None else None,
+                            "quantity": truth_channel.get("quantity"), "gt": reference, "value": value,
+                            "gt_unit": truth_channel.get("unit"),
+                            "unit": predicted.unit if predicted is not None else None,
+                            "accepted": accepted, "reason": reason, "abs_error": absolute,
+                            "fs_error_pct": fs_error, "partial": reading.partial,
+                            **stage_metrics,
+                        })
+    summary = []
+    for mode in modes:
+        for split in splits:
+            subset = [row for row in rows if row["mode"] == mode and row["split"] == split]
+            accepted = [row for row in subset if row["accepted"]]
+            fs_errors = [row["fs_error_pct"] for row in accepted if row["fs_error_pct"] is not None]
+            by_unit = {}
+            for row in accepted:
+                by_unit.setdefault(row["gt_unit"], []).append(row["abs_error"])
+            range_checks = [row["range_correct"] for row in subset if row.get("range_correct") is not None]
+            fraction_errors = [row["fraction_abs_error"] for row in subset if row.get("fraction_abs_error") is not None]
+            keypoint_errors = [row["keypoint_mean_error"] for row in subset if row.get("keypoint_mean_error") is not None]
+            summary.append({
+                "mode": mode, "split": split, "channels": len(subset), "accepted": len(accepted),
+                "accept_rate": round(len(accepted) / max(1, len(subset)), 4),
+                "mae_by_unit": {
+                    unit: round(float(np.mean(values)), 4) for unit, values in sorted(by_unit.items())
+                },
+                "mae_fs_pct": round(float(np.mean(fs_errors)), 4) if fs_errors else None,
+                "within_1pct_rate": round(float(np.mean([error <= 1.0 for error in fs_errors])), 4)
+                                      if fs_errors else None,
+                "exact_match_rate": round(float(np.mean([row["abs_error"] == 0.0 for row in accepted])), 4)
+                                      if accepted else None,
+                "wrong_accepted": sum(
+                    row["fs_error_pct"] > 1.0 if row["fs_error_pct"] is not None else row["abs_error"] > 0.0
+                    for row in accepted),
+                "range_accuracy": round(float(np.mean(range_checks)), 4) if range_checks else None,
+                "fraction_mae": round(float(np.mean(fraction_errors)), 4) if fraction_errors else None,
+                "keypoint_mae_px": round(float(np.mean(keypoint_errors)), 4) if keypoint_errors else None,
+            })
+    accepted = [row for row in rows if row["accepted"]]
+    return {
+        "evaluation": {
+            "input_domain": "instrument_crop_oracle", "crop_margin": crop_margin,
+            "channel_matching": "strict_phenotype_channel_contract",
+            "pressure_secondary_channels": "excluded", "dataset_root": str(root),
+            "modes": list(modes), "splits": list(splits), "limit_per_split": limit_per_split,
+        },
+        "samples": samples, "channels": len(rows), "accepted": len(accepted),
+        "accept_rate": round(len(accepted) / max(1, len(rows)), 4),
+        "summary": summary,
+        "rejection_reasons": dict(Counter(row["reason"] for row in rows if not row["accepted"])),
+        "rows": rows,
+    }
+
+
+def save_instrument_crop_evaluation(result: dict, output_dir: str | Path) -> None:
+    target = Path(output_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    for filename, key in (("readings.csv", "rows"), ("summary.csv", "summary")):
+        rows = result[key]
+        fieldnames = list(dict.fromkeys(field for row in rows for field in row))
+        with (target / filename).open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
 
 
 def _eval_real_full(pipeline, dataset: Path, limit: int | None = None) -> dict:

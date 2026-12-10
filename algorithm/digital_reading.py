@@ -1,4 +1,4 @@
-"""Digital-display branch: screen rectification, CRNN digits and unit classifier."""
+"""Digital-display branch: screen localization, CRNN digits and unit classifier."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from algorithm.base import BranchContext
 from algorithm.regions import quantity_for_unit
 from gauge.config import phenotype_setting
 from gauge.core.types import DIGITAL, ChannelReading, DialDetection, DialReading
-from tools.net.vision import quad_is_valid, warp_quad
+from tools.net.vision import quad_is_valid
 
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 
@@ -39,6 +39,19 @@ def _load_classes(path) -> dict:
         return {}
     payload = json.loads(target.read_text(encoding="utf-8"))
     return payload.get("classes") or payload
+
+
+def _axis_screen_strip(crop: np.ndarray, quad: np.ndarray) -> np.ndarray | None:
+    points = np.asarray(quad, dtype=float).reshape(4, 2)
+    x1, y1 = points.min(axis=0)
+    x2, y2 = points.max(axis=0)
+    pad = max(1, int(round((y2 - y1) * 0.12)))
+    left, top = max(0, int(x1) - pad), max(0, int(y1) - pad)
+    right = min(crop.shape[1], int(x2) + pad)
+    bottom = min(crop.shape[0], int(y2) + pad)
+    if right - left < 3 or bottom - top < 3:
+        return None
+    return crop[top:bottom, left:right].copy()
 
 
 class DigitalReader:
@@ -97,18 +110,25 @@ class DigitalReader:
             return reading
         height = int(ctx.cfg.get("stages.digital.crnn.input_height", 32))
         width = int(ctx.cfg.get("stages.digital.crnn.input_width", 128))
-        strip = warp_quad(crop, quad, width=width, height=height)
+        strip = _axis_screen_strip(crop, quad)
         if strip is None:
+            reading.reason = "digital screen crop failed"
             reading.rejected = True
-            reading.reason = "digital screen warp failed"
             self._trace(trace, reading, timings)
             return reading
+        if trace is not None:
+            trace["screen_quad"] = [[float(value) for value in point] for point in quad]
+            trace["ocr_preprocess"] = "axis_bbox_pad_0.12"
         t0 = time.perf_counter()
-        results = ctx.models.crnn(
-            crnn_weights, input_height=height, input_width=width
-        ).recognize([strip])
+        recognizer = ctx.models.crnn(crnn_weights, input_height=height, input_width=width)
+        candidate_sets = recognizer.recognize_numeric_candidates([strip])
+        candidates = candidate_sets[0] if candidate_sets else []
         timings["crnn_ms"] = _elapsed_ms(t0)
-        text, conf = results[0] if results else ("", 0.0)
+        if trace is not None:
+            trace["numeric_candidates"] = [
+                {"text": text, "probability": float(probability)} for text, probability in candidates
+            ]
+        text, conf = candidates[0] if candidates else ("", 0.0)
         normalized = text.replace(" ", "")
         reading.display_text = normalized
         reading.display_conf = float(conf)

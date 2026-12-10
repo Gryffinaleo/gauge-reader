@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from algorithm.base import BranchContext
-from algorithm.regions import channel_id, expected_regions, primary_quantity, unit_matches
+from algorithm.regions import QUANTITY_UNITS, channel_id, expected_regions, primary_quantity, unit_matches
 from gauge.config import phenotype_setting
 from gauge.core.types import (
     ANALOG,
@@ -19,6 +19,7 @@ from gauge.core.types import (
 )
 from gauge.stages import calibration, geometry, pointer, scale
 from gauge.stages.pose import KEYPOINT_NAMES, geometry_from_keypoints, pointer_from_keypoints
+from tools.net.vision import box_iou
 
 
 def _elapsed_ms(started: float) -> float:
@@ -79,6 +80,7 @@ class GaugeReader:
                 iou=ctx.cfg.get("stages.region.iou", 0.5),
                 max_det=ctx.cfg.get("stages.region.max_det", 20),
             ).predict(crop)
+            candidates = self._deduplicate_regions(candidates)
 
         expected = expected_regions(detection.phenotype)
         entries = []
@@ -217,6 +219,7 @@ class GaugeReader:
             marks, _source, unit = scale.run_scale_labels(
                 region_crop, dial_geometry, ctx.cfg, ctx.registry, ctx.models, trace=scale_trace,
                 phenotype=phenotype,
+                unit_vocabulary=QUANTITY_UNITS.get(quantity),
             )
         except (ValueError, FileNotFoundError) as exc:
             return self._reject_region(result, str(exc), timings, ctx, scale_trace)
@@ -247,6 +250,16 @@ class GaugeReader:
         channel.unit = unit
         channel.conf = float(pointer_pose.conf)
         return result, self._region_trace(result, timings, scale_trace)
+
+    @staticmethod
+    def _deduplicate_regions(candidates):
+        kept = []
+        for candidate in sorted(candidates, key=lambda item: float(item.conf), reverse=True):
+            if any(candidate.quantity == other.quantity and box_iou(candidate.bbox, other.bbox) >= 0.85
+                   for other in kept):
+                continue
+            kept.append(candidate)
+        return kept
 
     @staticmethod
     def _crop_region(crop: np.ndarray, bbox: np.ndarray, ctx: BranchContext) -> tuple[np.ndarray, tuple]:

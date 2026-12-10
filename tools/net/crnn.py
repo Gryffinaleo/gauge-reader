@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import re
 
 from tools.net.vision import fit_strip
+
+_NUMERIC_TEXT_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 LEGACY_CHARSET = "0123456789.-MPakbr"
 _EXTRA_CHARS = "C°F%Rpsigfcm²/hHVuΩμn"
@@ -40,6 +43,66 @@ def crnn_net_class(charset: str = CHARSET):
 
     _NET_CLASSES[charset] = CrnnNet
     return CrnnNet
+
+
+def _ctc_log_probability(log_probs: np.ndarray, text: str, charset: str) -> float:
+    sequence = [0]
+    for char in text:
+        sequence.extend((charset.index(char) + 1, 0))
+    states = len(sequence)
+    previous = np.full(states, -np.inf, dtype=np.float64)
+    previous[0] = log_probs[0, 0]
+    if states > 1:
+        previous[1] = log_probs[0, sequence[1]]
+    for column in log_probs[1:]:
+        current = np.full(states, -np.inf, dtype=np.float64)
+        for state, symbol in enumerate(sequence):
+            values = [previous[state]]
+            if state > 0:
+                values.append(previous[state - 1])
+            if state > 1 and symbol != 0 and symbol != sequence[state - 2]:
+                values.append(previous[state - 2])
+            current[state] = np.logaddexp.reduce(values) + column[symbol]
+        previous = current
+    if states == 1:
+        return float(previous[0])
+    return float(np.logaddexp(previous[-1], previous[-2]))
+
+
+def _numeric_prefix_beam(log_probs: np.ndarray, charset: str, beam_width: int) -> list[tuple[str, float]]:
+    symbols = [char for char in "0123456789.-" if char in charset]
+    beams: dict[str, tuple[float, float]] = {"": (0.0, -np.inf)}
+    for column in log_probs:
+        candidates: dict[str, list[float]] = {}
+        for prefix, (blank, nonblank) in beams.items():
+            total = float(np.logaddexp(blank, nonblank))
+            entry = candidates.setdefault(prefix, [-np.inf, -np.inf])
+            entry[0] = float(np.logaddexp(entry[0], total + column[0]))
+            for char in symbols:
+                symbol = charset.index(char) + 1
+                if prefix.endswith(char):
+                    repeated = candidates.setdefault(prefix, [-np.inf, -np.inf])
+                    repeated[1] = float(np.logaddexp(repeated[1], nonblank + column[symbol]))
+                    extended = candidates.setdefault(prefix + char, [-np.inf, -np.inf])
+                    extended[1] = float(np.logaddexp(extended[1], blank + column[symbol]))
+                else:
+                    extended = candidates.setdefault(prefix + char, [-np.inf, -np.inf])
+                    extended[1] = float(np.logaddexp(extended[1], total + column[symbol]))
+        ranked = sorted(candidates.items(), key=lambda item: np.logaddexp(*item[1]), reverse=True)
+        beams = {prefix: (values[0], values[1]) for prefix, values in ranked[:beam_width]}
+    results = []
+    for prefix, (blank, nonblank) in beams.items():
+        if not _NUMERIC_TEXT_RE.fullmatch(prefix):
+            continue
+        score = float(np.logaddexp(blank, nonblank)) / max(len(prefix), 1)
+        results.append((prefix, score))
+    results.sort(key=lambda item: item[1], reverse=True)
+    if not results:
+        return []
+    scores = np.array([score for _text, score in results])
+    probabilities = np.exp(scores - scores.max())
+    probabilities /= probabilities.sum()
+    return [(text, float(probability)) for (text, _score), probability in zip(results, probabilities)]
 
 
 class CrnnRecognizer:
@@ -107,6 +170,46 @@ class CrnnRecognizer:
                 previous = index
             out.append(("".join(chars), float(np.mean(confs)) if confs else 0.0))
         return out
+
+    def recognize_vocabulary(self, patches: list[np.ndarray], vocabulary: list[str]) -> list[tuple[str, float]]:
+        if not patches or not vocabulary:
+            return []
+        net = self._ensure_net()
+        torch = self._torch
+        batch = torch.from_numpy(np.stack([self._preprocess(patch) for patch in patches]))[:, None]
+        with torch.no_grad():
+            log_probs = net(batch.to(self.device)).log_softmax(dim=2).cpu().numpy()
+        results = []
+        for row in log_probs:
+            candidates = []
+            for text in dict.fromkeys(vocabulary):
+                if not text or any(char not in self.charset for char in text):
+                    continue
+                score = _ctc_log_probability(row, text, self.charset) / max(len(text), 1)
+                candidates.append((text, score))
+            if not candidates:
+                results.append(("", 0.0))
+                continue
+            scores = np.array([score for _text, score in candidates], dtype=float)
+            probabilities = np.exp(scores - np.max(scores))
+            probabilities /= probabilities.sum()
+            index = int(np.argmax(probabilities))
+            results.append((candidates[index][0], float(probabilities[index])))
+        return results
+
+    def recognize_numeric_candidates(self, patches: list[np.ndarray], max_candidates: int = 5,
+                                     beam_width: int = 40) -> list[list[tuple[str, float]]]:
+        if not patches:
+            return []
+        net = self._ensure_net()
+        torch = self._torch
+        batch = torch.from_numpy(np.stack([self._preprocess(patch) for patch in patches]))[:, None]
+        with torch.no_grad():
+            log_probs = net(batch.to(self.device)).log_softmax(dim=2).cpu().numpy()
+        return [
+            _numeric_prefix_beam(row, self.charset, beam_width)[:max_candidates]
+            for row in log_probs
+        ]
 
     def _preprocess(self, patch: np.ndarray) -> np.ndarray:
         gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY) if patch.ndim == 3 else patch

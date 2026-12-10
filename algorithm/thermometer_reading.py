@@ -78,6 +78,12 @@ class ThermometerReader:
             self._trace(trace, reading, timings)
             return reading
         column_top, scale_min, scale_max = points[:3]
+        if trace is not None:
+            trace["keypoints"] = {
+                "column_top": [float(value) for value in column_top],
+                "scale_min": [float(value) for value in scale_min],
+                "scale_max": [float(value) for value in scale_max],
+            }
         direction = np.asarray(scale_max, dtype=float) - np.asarray(scale_min, dtype=float)
         axis_length = float(np.linalg.norm(direction))
         if axis_length < 2.0:
@@ -116,6 +122,8 @@ class ThermometerReader:
         ).predict_details(crop)
         timings["range_ms"] = _elapsed_ms(t0)
         reading.range_conf = float(prediction.confidence)
+        if trace is not None:
+            trace["range_class"] = prediction.name
         if (prediction.confidence < float(ctx.cfg.get("stages.thermometer.range.min_conf", 0.0))
                 or prediction.margin < float(ctx.cfg.get("stages.thermometer.range.min_margin", 0.0))):
             reading.rejected = True

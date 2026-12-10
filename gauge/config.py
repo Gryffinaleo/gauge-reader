@@ -127,6 +127,8 @@ DEFAULTS: dict = {
             "text_max_size_ratio": 0.40,
             "text_min_height_ratio": 0.0,
             "unit_ring_in": 0.35,
+            "unit_ring_out": 0.45,
+            "unit_min_conf": 0.60,
             "repair_decimal_shift": False,
             "prune_outliers": False,
             "adaptive_pairing_tol": False,

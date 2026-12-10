@@ -19,7 +19,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _NUM_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
 _UNIT_MAP = {
     "mpa": "MPa", "kpa": "kPa", "bar": "bar", "psi": "psi",
-    "kgf/cm²": "kgf/cm²", "°c": "°C", "°f": "°F", "%rh": "%RH",
+    "kgf/cm²": "kgf/cm²", "°c": "°C", "°f": "°F", "%rh": "%RH", "%": "%",
     "mm": "mm", "inch": "inch",
 }
 _MAX_TEXT_LEN = 12
@@ -170,7 +170,7 @@ def _text_boxes(crop: np.ndarray, cfg, models, trace: dict | None = None,
 
 def _yolo_patches(crop: np.ndarray, geometry, cfg, models,
                   trace: dict | None = None, scales: list[float] | None = None,
-                  merge_all: bool | None = None, phenotype: str | None = None) -> tuple[list[np.ndarray], list[float], list[str]]:
+                  merge_all: bool | None = None, phenotype: str | None = None) -> tuple[list[np.ndarray], list[float], list[str], list[float]]:
     from gauge.stages.geometry import angle_of_point
 
     boxes = _text_boxes(
@@ -181,7 +181,7 @@ def _yolo_patches(crop: np.ndarray, geometry, cfg, models,
     unit_in = float(cfg.get("stages.scale.unit_ring_in", 0.10))
     min_height = float(cfg.get("stages.scale.text_min_height_ratio", 0.0)) * geometry.radius
     max_size = max(24.0, geometry.radius * float(cfg.get("stages.scale.text_max_size_ratio", 0.40)))
-    patches, angles, kinds = [], [], []
+    patches, angles, kinds, radii = [], [], [], []
     for (x1, y1, x2, y2, _conf) in boxes:
         bw, bh = float(x2 - x1), float(y2 - y1)
         if bw < 3 or bh < 3 or max(bw, bh) > max_size:
@@ -205,7 +205,8 @@ def _yolo_patches(crop: np.ndarray, geometry, cfg, models,
         patches.append(crop[ty1:ty2, tx1:tx2].copy())
         angles.append(angle_of_point(geometry, (center_x, center_y)))
         kinds.append(kind)
-    return patches, angles, kinds
+        radii.append(float(ratio))
+    return patches, angles, kinds, radii
 
 def _text_score(text: str, conf: float) -> float:
     """Prefer valid numbers/units over confident garbage when choosing an orientation."""
@@ -214,15 +215,18 @@ def _text_score(text: str, conf: float) -> float:
     return float(conf) + (0.5 if valid else 0.0)
 
 
-def _parse_marks(candidates: list[tuple[str, float, float, str]], min_conf: float):
+def _parse_marks(candidates: list[tuple[str, float, float, str, float | None]], min_conf: float,
+                 unit_vocabulary=None):
     marks: list[ScaleMark] = []
     unit = None
     unit_conf = -1.0
-    for text, conf, theta, kind in candidates:
+    for text, conf, theta, kind, radius_ratio in candidates:
         text = _normalize_text(text.strip())
         if conf < min_conf or not text or len(text) > _MAX_TEXT_LEN:
             continue
         canonical = _UNIT_MAP.get(text.lower())
+        if canonical is not None and unit_vocabulary is not None and canonical not in unit_vocabulary:
+            canonical = None
         if canonical is not None:
             if conf > unit_conf:
                 unit, unit_conf = canonical, conf
@@ -235,7 +239,7 @@ def _parse_marks(candidates: list[tuple[str, float, float, str]], min_conf: floa
         if abs(float(text)) > _MAX_VALUE:
             continue
         marks.append(ScaleMark(angle_deg=theta, value=float(text), text=text,
-                               source=SOURCE_CRNN, conf=conf))
+                               source=SOURCE_CRNN, conf=conf, radius_ratio=radius_ratio))
     return marks, unit
 
 
@@ -266,9 +270,12 @@ def _prune_value_outliers(marks: list[ScaleMark]) -> list[ScaleMark]:
     return kept if len(kept) >= 3 else marks
 
 
-def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry, phenotype: str | None = None):
+def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry, phenotype: str | None = None,
+                       radii=None, unit_vocabulary=None):
     if not patches:
         return [], None
+    radii = list(radii) if radii is not None else [None] * len(patches)
+    kinds = list(kinds)
     recognizer = _get_recognizer(cfg, models, phenotype=phenotype)
     results = list(recognizer.recognize(patches))
     min_conf = float(cfg.get("stages.scale.min_conf"))
@@ -288,19 +295,48 @@ def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry, phe
                 if _text_score(*alternative) > _text_score(*results[index]):
                     results[index] = alternative
 
+    unit_candidates = []
+    has_free_unit = False
+    for text, conf in results:
+        canonical = _UNIT_MAP.get(_normalize_text(text.strip()).lower())
+        if (canonical is not None and conf >= min_conf
+                and (unit_vocabulary is None or canonical in unit_vocabulary)):
+            has_free_unit = True
+            break
+    if unit_vocabulary and not has_free_unit:
+        unit_ring_out = float(cfg.get("stages.scale.unit_ring_out", 0.45))
+        indices = [index for index, (kind, radius) in enumerate(zip(kinds, radii))
+                   if kind == "unit" or (radius is not None and radius <= unit_ring_out)]
+        if indices:
+            decoded = recognizer.recognize_vocabulary(
+                [patches[index] for index in indices], sorted(unit_vocabulary))
+            unit_candidates = [(index, text, conf) for index, (text, conf) in zip(indices, decoded)]
+            if trace is not None:
+                trace["unit_candidates"] = [
+                    {"index": index, "text": text, "conf": round(conf, 3),
+                     "radius_ratio": round(float(radii[index]), 4) if radii[index] is not None else None}
+                    for index, text, conf in unit_candidates
+                ]
+            eligible = [item for item in unit_candidates if item[2] >= float(cfg.get("stages.scale.unit_min_conf", 0.60))]
+            if eligible:
+                index, text, conf = max(eligible, key=lambda item: item[2])
+                results[index] = (text, conf)
+                kinds[index] = "unit"
+
     candidates = []
     if trace is not None:
         trace["recognized"] = []
-    for (text, conf), theta, kind in zip(results, angles, kinds):
-        candidates.append((text, conf, theta, kind))
+    for (text, conf), theta, kind, radius in zip(results, angles, kinds, radii):
+        candidates.append((text, conf, theta, kind, radius))
         if trace is not None:
             trace["recognized"].append({"text": text, "conf": round(conf, 3),
-                                        "angle": round(theta, 1), "kind": kind})
-    marks, unit = _parse_marks(candidates, min_conf)
+                                        "angle": round(theta, 1), "kind": kind,
+                                        "radius_ratio": round(float(radius), 4) if radius is not None else None})
+    marks, unit = _parse_marks(candidates, min_conf, unit_vocabulary=unit_vocabulary)
     min_pairs = int(cfg.get("stages.calibration.min_pairs"))
     loose = float(cfg.get("stages.scale.min_conf_loose", min_conf))
     if len(marks) < min_pairs and loose < min_conf:
-        loose_marks, loose_unit = _parse_marks(candidates, loose)
+        loose_marks, loose_unit = _parse_marks(candidates, loose, unit_vocabulary=unit_vocabulary)
         if len(loose_marks) > len(marks):
             marks, unit = loose_marks, unit or loose_unit
             if trace is not None:
@@ -321,33 +357,39 @@ def _recognize_patches(patches, angles, kinds, cfg, models, trace, geometry, phe
         kept = _prune_value_outliers(kept)
     if trace is not None:
         trace["marks"] = [{"text": mark.text, "value": mark.value, "conf": round(mark.conf, 3),
-                           "angle": round(mark.angle_deg, 4)} for mark in kept]
+                           "angle": round(mark.angle_deg, 4),
+                           "radius_ratio": round(float(mark.radius_ratio), 4) if mark.radius_ratio is not None else None}
+                          for mark in kept]
         trace["unit"] = unit
     return kept, unit
 
 
 def _recognize_scale_marks(crop: np.ndarray, geometry, cfg, models,
-                           trace: dict | None = None, phenotype: str | None = None) -> tuple[list[ScaleMark], str | None]:
+                           trace: dict | None = None, phenotype: str | None = None,
+                           unit_vocabulary=None) -> tuple[list[ScaleMark], str | None]:
     detector = cfg.get("stages.scale.detector", "yolo")
     merge_all = bool(cfg.get("stages.scale.text_merge_all", False))
     configured = list(cfg.get("stages.scale.text_multi_scale") or [1.0])
     initial = configured if merge_all else [min(configured, key=lambda value: abs(float(value) - 1.0))]
     if detector == "yolo":
-        patches, angles, kinds = _yolo_patches(
+        patches, angles, kinds, radii = _yolo_patches(
             crop, geometry, cfg, models, trace=trace, scales=initial, phenotype=phenotype)
     else:
         patches, angles, kinds = _polar_patches(crop, geometry, cfg)
+        radii = [None] * len(patches)
     if trace is not None:
         trace["patches"] = len(patches)
     marks, unit = _recognize_patches(
-        patches, angles, kinds, cfg, models, trace, geometry, phenotype=phenotype)
+        patches, angles, kinds, cfg, models, trace, geometry, phenotype=phenotype,
+        radii=radii, unit_vocabulary=unit_vocabulary)
     min_pairs = int(cfg.get("stages.calibration.min_pairs"))
     if detector == "yolo" and not merge_all and len(marks) < min_pairs and len(configured) > 1:
-        patches, angles, kinds = _yolo_patches(
+        patches, angles, kinds, radii = _yolo_patches(
             crop, geometry, cfg, models, trace=trace, scales=configured, merge_all=True, phenotype=phenotype,
         )
         retry_marks, retry_unit = _recognize_patches(
-            patches, angles, kinds, cfg, models, trace, geometry, phenotype=phenotype)
+            patches, angles, kinds, cfg, models, trace, geometry, phenotype=phenotype,
+            radii=radii, unit_vocabulary=unit_vocabulary)
         if len(retry_marks) > len(marks):
             marks, unit = retry_marks, unit or retry_unit
         if trace is not None:
@@ -361,7 +403,8 @@ def _recognize_scale_marks(crop: np.ndarray, geometry, cfg, models,
     return marks, unit
 
 def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict, models,
-                     trace: dict | None = None, phenotype: str | None = None) -> tuple[list[ScaleMark], str, str | None]:
+                     trace: dict | None = None, phenotype: str | None = None,
+                     unit_vocabulary=None) -> tuple[list[ScaleMark], str, str | None]:
     """Return marks, source and unit using only the shared model registry."""
     mode = cfg.get("stages.calibration.scale_source")
     engine = cfg.get("stages.scale.engine")
@@ -375,7 +418,9 @@ def run_scale_labels(crop: np.ndarray, geometry, cfg, registry: dict, models,
                 raise FileNotFoundError(f"Weight not found：{missing[0]}")
             logger.info("Weight not found, changed to reference values: %s", missing[0])
         else:
-            marks, unit = _recognize_scale_marks(crop, geometry, cfg, models, trace=trace, phenotype=phenotype)
+            marks, unit = _recognize_scale_marks(
+                crop, geometry, cfg, models, trace=trace, phenotype=phenotype,
+                unit_vocabulary=unit_vocabulary)
             if marks:
                 source = SOURCE_CRNN
     if not marks and mode in ("auto", SOURCE_REGISTRY):

@@ -33,7 +33,8 @@ dist/
 # tools and docs
 /references/
 /docs/
-
+outputs/
+outputs.tar.gz
 # system
 .idea/
 .vscode/

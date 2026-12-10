@@ -34,6 +34,24 @@ def crop_bbox(image: np.ndarray, bbox, pad: float = 0.0) -> np.ndarray:
     return image[y1:y2, x1:x2].copy()
 
 
+def instrument_crop_rect(record: dict, instrument: dict, margin: float = 0.02) -> tuple[int, int, int, int]:
+    width, height = int(record["width"]), int(record["height"])
+    x, y, box_width, box_height = (float(value) for value in instrument["bbox_2d"])
+    pad_x, pad_y = box_width * margin, box_height * margin
+    left = max(0, int(round(x - pad_x)))
+    top = max(0, int(round(y - pad_y)))
+    right = min(width, int(round(x + box_width + pad_x)))
+    bottom = min(height, int(round(y + box_height + pad_y)))
+    if right - left < 8 or bottom - top < 8:
+        raise ValueError(f"instrument crop too small: {record.get('scene_id')}/{instrument.get('instrument_id')}")
+    return left, top, right, bottom
+
+
+def crop_instrument(image: np.ndarray, record: dict, instrument: dict, margin: float = 0.02) -> np.ndarray:
+    left, top, right, bottom = instrument_crop_rect(record, instrument, margin)
+    return image[top:bottom, left:right].copy()
+
+
 def warp_quad(image: np.ndarray, quad, width: int = 128, height: int = 32) -> np.ndarray | None:
     """Perspective-rectify a four-corner quad into a fixed-size strip."""
     points = np.asarray(quad, dtype=np.float32).reshape(4, 2)

@@ -26,6 +26,7 @@ from gauge.core.types import (
     ROUND_HYGRO,
 )
 from tools.net.task_specs import CLI_DATASETS, TASK_SPECS
+from tools.net.vision import instrument_crop_rect
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASK_MODES = {name: spec.modes for name, spec in TASK_SPECS.items()}
@@ -178,16 +179,7 @@ def _phenotype(instrument: dict) -> str:
 
 
 def _crop_rect(record: dict, instrument: dict, margin: float) -> tuple[int, int, int, int]:
-    width, height = int(record["width"]), int(record["height"])
-    x1, y1, x2, y2 = _instrument_box(instrument)
-    pad_x, pad_y = (x2 - x1) * margin, (y2 - y1) * margin
-    left = max(0, int(round(x1 - pad_x)))
-    top = max(0, int(round(y1 - pad_y)))
-    right = min(width, int(round(x2 + pad_x)))
-    bottom = min(height, int(round(y2 + pad_y)))
-    if right - left < 8 or bottom - top < 8:
-        raise ValueError(f"instrument crop too small: {record.get('scene_id')}/{instrument.get('instrument_id')}")
-    return left, top, right, bottom
+    return instrument_crop_rect(record, instrument, margin)
 
 
 def _primary_channel(instrument: dict) -> dict:
