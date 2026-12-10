@@ -106,6 +106,29 @@ def reading_row(name: str, idx: int, reading) -> dict:
     }
 
 
+def compact_reading_rows(reading) -> list[dict]:
+    base = {
+        "instrument_class": reading.instrument_class,
+        "gauge_type": reading.gauge_type,
+    }
+    if not reading.channels:
+        return [{
+            **base,
+            "unit": reading.unit,
+            "accepted": not reading.rejected and reading.value is not None,
+            "value": reading.value,
+        }]
+    return [
+        {
+            **base,
+            "unit": channel.unit,
+            "accepted": not channel.rejected and channel.value is not None,
+            "value": channel.value,
+        }
+        for channel in reading.channels
+    ]
+
+
 def run_inference(args: argparse.Namespace) -> None:
     started = time.perf_counter()
     from gauge.config import Config
