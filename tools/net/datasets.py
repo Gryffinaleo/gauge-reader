@@ -25,7 +25,7 @@ from gauge.core.types import (
     REGION_NAMES,
     ROUND_HYGRO,
 )
-from tools.net.task_specs import CLI_DATASETS, MULTI_ROUTER_SPEC, TASK_SPECS
+from tools.net.task_specs import CLI_DATASETS, TASK_SPECS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TASK_MODES = {name: spec.modes for name, spec in TASK_SPECS.items()}
@@ -74,14 +74,8 @@ def normalize_dataset_selector(value: str | Path | None) -> tuple[str | None, Pa
     return mode, path.parent.parent
 
 
-def _task_spec(task: str, mode: str | None):
-    if task == "router" and mode == "multi":
-        return MULTI_ROUTER_SPEC
-    return TASK_SPECS[task]
-
-
 def _source_signature(root: Path, task: str, mode: str | None) -> str:
-    spec = _task_spec(task, mode)
+    spec = TASK_SPECS[task]
     digest = hashlib.sha256(f"{PREPARE_VERSION}|{task}|{mode}|{root}".encode())
     parent = "raw" if spec.source == "derived" else "export"
     modes = (mode,) if mode is not None else spec.modes
@@ -554,10 +548,10 @@ def prepare_training_data(config: dict, tasks: Sequence[str], dataset: str | Non
     base_out = _repo_path(dataset_config.get("derived_root") or "outputs/datasets/multi-synthg")
     result = {}
     for task in dict.fromkeys(tasks):
-        spec = _task_spec(task, dataset)
+        spec = TASK_SPECS[task]
         if spec.global_task:
-            if dataset is not None and spec is not MULTI_ROUTER_SPEC:
-                raise ValueError(f"task '{task}' requires no dataset or the native multi router")
+            if dataset is not None:
+                raise ValueError(f"task '{task}' requires no dataset")
         elif dataset is None:
             raise ValueError(f"task '{task}' requires an explicit dataset")
         elif dataset not in spec.modes:

@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 from gauge.core.types import (
     DETECT_CLASS_NAMES,
-    GAUGE_TYPES,
     OBB_CLASS_NAMES,
     PHENOTYPE_NAMES,
     REGION_NAMES,
@@ -13,8 +12,8 @@ from gauge.core.types import (
 DATASET_NAMES = (
     "gauge", "digital", "thermo", "round_hygro", "circular_hygro", "digital_indicator",
 )
-CLI_DATASETS = (*DATASET_NAMES, "multi")
-ALL_MODES = (*DATASET_NAMES, "multi")
+CLI_DATASETS = DATASET_NAMES
+ALL_MODES = DATASET_NAMES
 ANALOG_MODES = ("gauge", "round_hygro", "circular_hygro")
 DIGITAL_MODES = ("digital", "digital_indicator")
 
@@ -76,9 +75,6 @@ TASK_SPECS = {
         ("thermo",), "derived", "instrument",
     ),
 }
-MULTI_ROUTER_SPEC = TaskSpec(
-    ("multi",), "native", "full", names=GAUGE_TYPES, global_task=True,
-)
 
 
 def training_jobs(task: str, dataset: str | None = None) -> list[TrainingJob]:
@@ -91,9 +87,6 @@ def training_jobs(task: str, dataset: str | None = None) -> list[TrainingJob]:
     for name in tasks:
         spec = TASK_SPECS[name]
         if spec.global_task:
-            if dataset == "multi" and name == "router":
-                jobs.append(TrainingJob(name, "multi", output_group="multi"))
-                continue
             if dataset is not None:
                 if task != "all":
                     raise ValueError(f"task '{name}' is not configured for dataset '{dataset}'")

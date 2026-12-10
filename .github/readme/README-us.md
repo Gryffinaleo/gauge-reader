@@ -31,12 +31,12 @@ python main.py train
 python main.py val
 ```
 
-This covers 11 tasks: generic `detect`, six-phenotype `router`, analog `region`, `obb`, `pose`, `text`, digital `screen`, `thermo_pose`, full-charset `crnn`, `unit`, and `range`. Reading models are trained separately per phenotype: five CRNN variants, three OBB/Pose/Text variants, and separate digital/liquid classification assets. `multi` is excluded from reading tasks. Its native three-method router is a comparison artifact; the default production router retains six-phenotype output.
+This covers 11 tasks: generic `detect`, six-phenotype `router`, analog `region`, `obb`, `pose`, `text`, digital `screen`, `thermo_pose`, full-charset `crnn`, `unit`, and `range`. Reading models are trained separately per phenotype: five CRNN variants, three OBB/Pose/Text variants, and separate digital/liquid classification assets. `multi` is not a training dataset or router option. The only production router emits six phenotypes and maps them deterministically to three reading methods.
 
 Select a dataset first, then a task within it:
 
 ```bash
-python main.py train --dataset multi --task router
+python main.py train --task router
 python main.py train --dataset gauge --task obb
 python main.py val --dataset gauge --task obb
 python main.py train --dataset gauge --task crnn

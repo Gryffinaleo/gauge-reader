@@ -15,7 +15,6 @@ DIGITAL = "digital_display"
 MERCURY = "liquid_column"
 GAUGE_TYPES = (ANALOG, DIGITAL, MERCURY)
 GAUGE_TYPE_IDS = {name: index for index, name in enumerate(GAUGE_TYPES)}
-ROUTER_NAMES = list(GAUGE_TYPES)
 
 PRESSURE_GAUGE = "pressure_gauge"
 DIGITAL_MULTIMETER = "digital_multimeter"

@@ -20,7 +20,6 @@ dataset_tasks() {
         gauge|round_hygro|circular_hygro) printf '%s\n' region obb pose text crnn ;;
         digital|digital_indicator) printf '%s\n' screen crnn unit ;;
         thermo) printf '%s\n' thermo_pose range ;;
-        multi) printf '%s\n' router ;;
         *) printf 'Unknown dataset: %s\n' "$1" >&2; return 1 ;;
     esac
 }
@@ -37,7 +36,10 @@ training_parameters() {
 
 job_list() {
     local lane=$1 mode task
-    for mode in gauge digital thermo round_hygro circular_hygro digital_indicator multi; do
+    if [[ $lane == yolo ]]; then
+        printf '%s\n' global:detect global:router
+    fi
+    for mode in gauge digital thermo round_hygro circular_hygro digital_indicator; do
         while read -r task; do
             if { [[ $lane == crnn ]] && [[ $task == crnn ]]; } || { [[ $lane == yolo ]] && [[ $task != crnn ]]; }; then
                 printf '%s:%s\n' "$mode" "$task"
@@ -49,8 +51,13 @@ job_list() {
 
 job_command() {
     local mode=$1 task=$2 epochs=$3 batch=$4 device=$5
-    printf 'python -u main.py train --dataset %q --task %q --device %q --epochs %q --batch %q' \
-        "$mode" "$task" "$device" "$epochs" "$batch"
+    if [[ $mode == global ]]; then
+        printf 'python -u main.py train --task %q --device %q --epochs %q --batch %q' \
+            "$task" "$device" "$epochs" "$batch"
+    else
+        printf 'python -u main.py train --dataset %q --task %q --device %q --epochs %q --batch %q' \
+            "$mode" "$task" "$device" "$epochs" "$batch"
+    fi
 }
 
 

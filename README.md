@@ -35,7 +35,7 @@ dataset/
 └── export/<mode>/<task>  # 仅包含该表型实际需要的任务
 ```
 
-支持 `gauge`、`digital`、`thermo`、`round_hygro`、`circular_hygro`、`digital_indicator`、`multi` 七种 mode。设置 `GAUGE_DATASET_ROOT` 时可指向该数据根，也兼容旧 gauge-dataset 的 `data/raw`、`data/export` 布局。
+训练支持 `gauge`、`digital`、`thermo`、`round_hygro`、`circular_hygro`、`digital_indicator` 六种表型。设置 `GAUGE_DATASET_ROOT` 时可指向该数据根，也兼容旧 gauge-dataset 的 `data/raw`、`data/export` 布局。`multi` 不再是训练数据集或路由任务选项。
 
 `train` 会在内部生成缺少的六表型、区域、裁剪域 pose 和 unit/range 分类标签，并按表型读取适用的原生导出，不再跨表型合并读数训练集。派生文件仅写入 `outputs/datasets/multi-synthg/<mode>/`，不会修改原始数据或重新执行原生导出器；无需单独运行 `prepare`、`merge-router` 或 `export-classify`。
 
@@ -60,12 +60,12 @@ python main.py val
 | `crnn` | 全字符集数值和单位识别，每个适用表型独立训练 |
 | `unit` / `range` | 数显单位与液柱量程分类 |
 
-生产读数模型按表型隔离：CRNN 对应 5 套权重，OBB/Pose/Text 各 3 套，Region 3 套，Screen/Unit 各 2 套，Thermo Pose/Range 各 1 套。`multi` 不参与读数训练。默认全局 Router 使用六表型派生标签；`--dataset multi --task router` 使用原生三类算法标签，产物仅用于多表型对照，不能替代六表型生产路由。
+生产读数模型按表型隔离：CRNN 对应 5 套权重，OBB/Pose/Text 各 3 套，Region 3 套，Screen/Unit 各 2 套，Thermo Pose/Range 各 1 套。全局 Router 只使用六表型派生标签，并通过固定映射选择三种读数算法；旧三算法 Router 已删除。
 
 单任务调试仍使用同一入口：
 
 ```bash
-python main.py train --dataset multi --task router
+python main.py train --task router
 python main.py train --dataset gauge --task obb
 python main.py val --dataset gauge --task obb
 python main.py train --dataset gauge --task crnn

@@ -1,11 +1,10 @@
-"""S0 six-phenotype router with legacy three-method compatibility."""
+"""S0 six-phenotype router."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from gauge.config import Config
 from gauge.core.types import (
-    GAUGE_TYPES,
     PHENOTYPE_TO_CLASS,
     PHENOTYPE_TO_METHOD,
     DialDetection,
@@ -32,12 +31,12 @@ class GaugeRouter:
         detections = self.detector.detect(image)
         for detection in detections:
             label = detection.gauge_type
-            if label in PHENOTYPE_TO_METHOD:
-                detection.phenotype = label
-                detection.instrument_class = PHENOTYPE_TO_CLASS[label]
-                detection.gauge_type = PHENOTYPE_TO_METHOD[label]
-            elif label not in GAUGE_TYPES:
+            if label not in PHENOTYPE_TO_METHOD:
                 detection.gauge_type = None
+                continue
+            detection.phenotype = label
+            detection.instrument_class = PHENOTYPE_TO_CLASS[label]
+            detection.gauge_type = PHENOTYPE_TO_METHOD[label]
         return detections
 
     @property
