@@ -19,10 +19,7 @@ dist/
 
 # outputs and weights
 /outputs/
-/weights/
 /runs/
-*.pt
-*.pth
 
 # tools and docs
 /references/
