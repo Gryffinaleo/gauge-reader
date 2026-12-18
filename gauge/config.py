@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import os
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +36,6 @@ DEFAULT_REGISTRY_ENTRIES: dict = {
 
 DEFAULTS: dict = {
     "variant": "obb",
-    "device": "cpu",
     "input": {"crop_mode": False, "gauge_type": None, "phenotype": None},
     "stages": {
         "router": {
@@ -78,7 +76,7 @@ DEFAULTS: dict = {
         },
         "detect": {
             "method": "yolo",
-            "weights": "outputs/train/detect/weights/best.pt",
+            "weights": "outputs/train/multi-synthg/detect/weights/best.pt",
             "conf": 0.35,
             "imgsz": 1280,
             "imgsz_multi": None,
@@ -90,12 +88,12 @@ DEFAULTS: dict = {
             "max_ratio": 0.80,
         },
         "obb": {
-            "weights": "outputs/train/obb/weights/best.pt",
+            "weights": "outputs/train/multi-synthg/obb/weights/best.pt",
             "conf": 0.25,
             "imgsz": 1280,
         },
         "pose": {
-            "weights": "outputs/train/pose/weights/best.pt",
+            "weights": "outputs/train/multi-synthg/pose/weights/best.pt",
             "conf": 0.25,
             "imgsz": 1280,
             "geometry_fallback": True,
@@ -114,8 +112,8 @@ DEFAULTS: dict = {
         "scale": {
             "engine": "crnn",
             "detector": "yolo",
-            "weights": "outputs/train/crnn/best.pt",
-            "text_weights": "outputs/train/text/weights/best.pt",
+            "weights": "outputs/train/multi-synthg/crnn/best.pt",
+            "text_weights": "outputs/train/multi-synthg/text/weights/best.pt",
             "text_conf": 0.25,
             "text_imgsz": 1280,
             "text_multi_scale": [0.75, 1.0, 1.25],
@@ -205,21 +203,11 @@ def phenotype_setting(cfg, key: str, phenotype: str | None = None, default: Any 
     return mapping[phenotype]
 
 
-def _expand_dataset_paths(value):
-    if isinstance(value, dict):
-        return {key: _expand_dataset_paths(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_expand_dataset_paths(item) for item in value]
-    if isinstance(value, str) and "${GAUGE_DATASET_ROOT}" in value and os.environ.get("GAUGE_DATASET_ROOT"):
-        return value.replace("${GAUGE_DATASET_ROOT}", os.environ["GAUGE_DATASET_ROOT"])
-    return value
-
-
 def _read_yaml(path: str | Path) -> dict:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise ValueError(f"config must be a mapping: {path}")
-    return _expand_dataset_paths(data)
+    return data
 
 
 def registry_entries(cfg) -> dict:

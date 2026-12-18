@@ -78,27 +78,17 @@ TASK_SPECS = {
 
 
 def training_jobs(task: str, dataset: str | None = None) -> list[TrainingJob]:
-    if task != "all" and task not in TASK_SPECS:
+    if task not in TASK_SPECS:
         raise ValueError(f"unknown training task: {task}")
     if dataset is not None and dataset not in CLI_DATASETS:
         raise ValueError(f"unknown dataset: {dataset}")
-    tasks = list(TASK_SPECS) if task == "all" else [task]
-    jobs = []
-    for name in tasks:
-        spec = TASK_SPECS[name]
-        if spec.global_task:
-            if dataset is not None:
-                if task != "all":
-                    raise ValueError(f"task '{name}' is not configured for dataset '{dataset}'")
-                continue
-            jobs.append(TrainingJob(name, None))
-            continue
-        modes = spec.modes
+    spec = TASK_SPECS[task]
+    if spec.global_task:
         if dataset is not None:
-            if dataset not in modes:
-                if task != "all":
-                    raise ValueError(f"task '{name}' is not configured for dataset '{dataset}'")
-                continue
-            modes = (dataset,)
-        jobs.extend(TrainingJob(name, mode, output_group=mode) for mode in modes)
-    return jobs
+            raise ValueError(f"task '{task}' is not configured for dataset '{dataset}'")
+        return [TrainingJob(task, None)]
+    if dataset is not None:
+        if dataset not in spec.modes:
+            raise ValueError(f"task '{task}' is not configured for dataset '{dataset}'")
+        return [TrainingJob(task, dataset, output_group=dataset)]
+    return [TrainingJob(task, mode, output_group=mode) for mode in spec.modes]

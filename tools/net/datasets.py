@@ -46,13 +46,8 @@ def _repo_path(value: str | Path) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
-def resolve_dataset_root(config: dict) -> Path:
-    dataset = config.get("dataset") or {}
-    configured = str(dataset.get("root") or "dataset")
-    env_root = os.environ.get("GAUGE_DATASET_ROOT")
-    if "${GAUGE_DATASET_ROOT}" in configured:
-        configured = configured.replace("${GAUGE_DATASET_ROOT}", env_root) if env_root else "dataset"
-    root = _repo_path(configured)
+def resolve_dataset_root() -> Path:
+    root = _repo_path("dataset")
     if (root / "raw").is_dir() or (root / "export").is_dir():
         return root
     if (root / "data" / "raw").is_dir() or (root / "data" / "export").is_dir():
@@ -531,13 +526,13 @@ def _validate_classifier(out: Path, task: str) -> None:
         raise ValueError(f"derived {task} training set is empty")
 
 
-def prepare_training_data(config: dict, tasks: Sequence[str], dataset: str | None = None) -> dict[str, Path]:
+def prepare_training_data(tasks: Sequence[str], dataset: str | None = None,
+                          source_root: str | Path | None = None) -> dict[str, Path]:
     unknown = set(tasks) - set(TASK_MODES)
     if unknown:
         raise ValueError(f"unknown training data task(s): {sorted(unknown)}")
-    dataset_config = config.get("dataset") or {}
-    source = resolve_dataset_root(config)
-    base_out = _repo_path(dataset_config.get("derived_root") or "outputs/datasets/multi-synthg")
+    source = _repo_path(source_root) if source_root is not None else resolve_dataset_root()
+    base_out = _repo_path("outputs/datasets/multi-synthg")
     result = {}
     for task in dict.fromkeys(tasks):
         spec = TASK_SPECS[task]
@@ -550,7 +545,7 @@ def prepare_training_data(config: dict, tasks: Sequence[str], dataset: str | Non
             raise ValueError(f"task '{task}' is not configured for dataset '{dataset}'")
         mode = dataset if dataset is not None else None
         out = base_out / mode if mode is not None else base_out
-        margin = float(dataset_config.get("crop_margin", spec.crop_margin))
+        margin = float(spec.crop_margin)
         data_path = out / "crnn" if task == "crnn" else out / task if task in ("unit", "range") else out / f"{task}.yaml"
         signature = _source_signature(source, task, mode)
         manifest_path = out / f"{task}.prepare.json"

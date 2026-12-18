@@ -1,25 +1,20 @@
-"""Training and validation entry points driven by configs/train.yaml."""
+"""Training entry point driven by configs/train.yaml."""
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import re
 import shutil
-import time
 from pathlib import Path
 
 import yaml
 
-from tools.net.cli import add_device, add_training_data
+from tools.net.cli import add_config, add_device
 from tools.net.task_specs import TrainingJob, training_jobs
 
-ANYLABELING_TYPE = {"detect": "yolo26", "obb": "yolo26_obb"}
 TRAIN_TASKS = (
     "detect", "router", "region", "obb", "pose", "text",
     "screen", "thermo_pose", "crnn", "unit", "range",
 )
-CLI_TRAIN_TASKS = ("all", *TRAIN_TASKS)
 TRAINER_BY_TASK = {
     "text": "detect",
     "router": "detect",
@@ -29,24 +24,16 @@ TRAINER_BY_TASK = {
     "unit": "classify",
     "range": "classify",
 }
-TASK_DIR_NAMES = {
-    "detect", "obb", "pose", "text", "router", "region", "crnn",
-    "screen", "thermo_pose", "unit", "range",
-}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TRAIN_CONFIG = REPO_ROOT / "configs" / "train.yaml"
-GLOBAL_OPTION_KEYS = ("device", "project", "val_project", "epochs", "batch", "imgsz",
-                      "workers", "seed", "patience")
-TRAIN_OVERRIDE_KEYS = (
-    "device", "epochs", "batch", "imgsz", "patience", "workers", "seed",
-    "lr", "weight_decay", "lrf", "degrees", "fliplr", "hsv_v", "mixup",
-    "input_height", "input_width",
-)
-VAL_OVERRIDE_KEYS = ("device", "batch", "imgsz")
+GLOBAL_OPTION_KEYS = ("project", "imgsz", "workers", "seed", "patience")
+DEFAULT_DEVICE = "cpu"
+DEFAULT_EPOCHS = 100
+DEFAULT_BATCH = -1
 
 
 def load_training_config(path: str | Path | None) -> dict:
-    """Read ``configs/train.yaml``; CLI values override its defaults."""
+    """Read ``configs/train.yaml``."""
     config_path = Path(path) if path else DEFAULT_TRAIN_CONFIG
     if not config_path.is_absolute():
         config_path = REPO_ROOT / config_path
@@ -60,8 +47,6 @@ def training_defaults(config: dict, task: str) -> dict:
     """Merge global training defaults with the per-task block."""
     defaults = {key: config.get(key) for key in GLOBAL_OPTION_KEYS}
     defaults["run_group"] = config.get("run_group")
-    if task == "auto":
-        return defaults
     tasks = config.get("tasks") or {}
     spec = tasks.get(task)
     if spec is None:
@@ -78,24 +63,12 @@ def pick_option(cli_value, defaults: dict, key: str):
 
 def require_option(value, label: str):
     if value is None:
-        raise SystemExit(f"missing {label}; set it in configs/train.yaml or use a Python override")
+        raise SystemExit(f"missing {label}; set it in configs/train.yaml")
     return value
 
 
-def _validation_batch(value) -> int:
-    batch = int(value) if value is not None else 8
-    return batch if batch > 0 else 8
-
-
 def repo_path(value: str | Path) -> Path:
-    text = str(value)
-    marker = "${GAUGE_DATASET_ROOT}"
-    if marker in text:
-        root = os.environ.get("GAUGE_DATASET_ROOT")
-        if not root:
-            raise SystemExit("GAUGE_DATASET_ROOT is not set; set it to the Multi-SynthG root or configure dataset.root")
-        text = text.replace(marker, root)
-    path = Path(text).expanduser()
+    path = Path(value).expanduser()
     return path if path.is_absolute() else REPO_ROOT / path
 
 
@@ -107,12 +80,10 @@ def model_source(value: str) -> str:
 
 def add_parsers(sub: argparse._SubParsersAction) -> None:
     add_train_parser(sub)
-    add_val_parser(sub)
-    add_export_weight_parser(sub)
 
 
 def _training_options(task: str) -> argparse.Namespace:
-    """Single-job options: YAML defaults can be overridden by the CLI or Python API."""
+    """Single-job options; independent values come from the train command line."""
     return argparse.Namespace(
         config=str(DEFAULT_TRAIN_CONFIG),
         task=task,
@@ -120,15 +91,14 @@ def _training_options(task: str) -> argparse.Namespace:
         dataset=None,
         model=None,
         name=None,
-        device=None,
-        epochs=None,
-        batch=None,
+        device=DEFAULT_DEVICE,
+        epochs=DEFAULT_EPOCHS,
+        batch=DEFAULT_BATCH,
         imgsz=None,
         input_height=None,
         input_width=None,
         lr=None,
         weight_decay=None,
-        weights_out=None,
         patience=None,
         workers=None,
         seed=None,
@@ -138,101 +108,27 @@ def _training_options(task: str) -> argparse.Namespace:
         hsv_v=None,
         mixup=None,
         project=None,
-        # validation-only fields
-        weights=None,
-        conf=0.001,
-        iou=0.7,
-        split="val",
-        no_plots=False,
     )
 
 
-def _apply_options(base: argparse.Namespace, overrides: dict) -> argparse.Namespace:
-    unknown = set(overrides) - set(vars(base))
-    if unknown:
-        raise SystemExit(f"unknown training option(s): {sorted(unknown)}")
-    for key, value in overrides.items():
-        setattr(base, key, value)
-    return base
-
-
-def _dataset_name(args: argparse.Namespace) -> str | None:
-    """Resolve the output group from the Python dataset override or an export path."""
-    explicit = getattr(args, "dataset", None)
-    if explicit:
-        return sanitize_model_name(str(explicit))
-    data = getattr(args, "data", None)
-    if not data:
-        return None
-    parts = list(Path(str(data)).parts)
-    if "export" not in parts:
-        return None
-    index = parts.index("export") + 1
-    if index >= len(parts):
-        return None
-    candidate = Path(parts[index]).stem
-    if candidate in TASK_DIR_NAMES:
-        return None
-    return sanitize_model_name(candidate)
-
-
 def _training_layout(args: argparse.Namespace, defaults: dict):
-    """Return (dataset, train_project, val_project, run_name)."""
-    dataset = _dataset_name(args)
-    if not dataset and defaults.get("dataset"):
-        dataset = sanitize_model_name(str(defaults["dataset"]))
+    """Return (dataset, train_project, run_name)."""
+    dataset = sanitize_model_name(str(args.dataset)) if getattr(args, "dataset", None) else None
     project = repo_path(pick_option(getattr(args, "project", None), defaults, "project") or "outputs/train")
-    val_project = repo_path(defaults.get("val_project") or "outputs/val")
     run_group = defaults.get("run_group")
     if run_group:
         project = project / sanitize_model_name(str(run_group))
-        val_project = val_project / sanitize_model_name(str(run_group))
     if dataset:
-        return dataset, project / dataset, val_project / dataset, getattr(args, "name", None) or args.task
+        return dataset, project / dataset, getattr(args, "name", None) or args.task
     name = getattr(args, "name", None) or defaults.get("name") or args.task
-    return None, project, val_project, name
-
-
-def _validation_weights(args: argparse.Namespace, defaults: dict) -> Path:
-    if args.weights is not None:
-        return repo_path(args.weights)
-    if defaults.get("weights") is not None:
-        return repo_path(defaults["weights"])
-    dataset, project, _val_project, name = _training_layout(args, defaults)
-    if args.task == "crnn":
-        if dataset:
-            return project / "crnn" / "best.pt"
-        return repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
-    return project / name / "weights" / "best.pt"
+    return None, project, name
 
 
 def _crnn_weights_out(args: argparse.Namespace, defaults: dict) -> Path:
-    if getattr(args, "weights_out", None):
-        return repo_path(args.weights_out)
-    dataset, project, _val_project, _name = _training_layout(args, defaults)
-    if dataset:
-        return project / "crnn" / "best.pt"
-    return repo_path(require_option(defaults.get("weights_out"), "tasks.crnn.weights_out"))
-
-
-def train_task(task: str, **overrides) -> Path:
-    """Run one training job from config defaults; used by the training notebook."""
-    return _train(_apply_options(_training_options(task), overrides))
-
-
-def validate_task(task: str, **overrides):
-    """Run one validation job from config defaults; used by the training notebook."""
-    return _validate(_apply_options(_training_options(task), overrides))
-
-
-def _ensure_task_data(args: argparse.Namespace, config: dict, defaults: dict) -> None:
-    if args.task == "auto" or args.data is not None:
-        return
-    if defaults.get("data") is not None and args.dataset is None:
-        return
-    from tools.net.datasets import prepare_training_data
-
-    args.data = str(prepare_training_data(config, [args.task], dataset=args.dataset)[args.task])
+    dataset, project, _name = _training_layout(args, defaults)
+    if not dataset:
+        raise SystemExit("crnn training requires a dataset")
+    return project / "crnn" / "best.pt"
 
 
 def _preflight_models(config: dict, tasks: list[str]) -> None:
@@ -245,12 +141,9 @@ def _preflight_models(config: dict, tasks: list[str]) -> None:
         raise FileNotFoundError("base model weights not found: " + ", ".join(sorted(set(missing))))
 
 
-def _command_overrides(args: argparse.Namespace, keys: tuple[str, ...]) -> dict:
-    return {key: value for key in keys if (value := getattr(args, key, None)) is not None}
-
-
 def run_training_tasks(task: str, config: str | None = None, dataset: str | None = None,
-                       validate: bool = False, overrides: dict | None = None) -> int:
+                       device: str = DEFAULT_DEVICE, epochs: int = DEFAULT_EPOCHS,
+                       batch: int = DEFAULT_BATCH) -> int:
     loaded = load_training_config(config)
     from tools.net.datasets import normalize_dataset_selector
 
@@ -259,109 +152,47 @@ def run_training_tasks(task: str, config: str | None = None, dataset: str | None
         jobs = training_jobs(task, dataset=dataset)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    if source_root is not None:
-        loaded = dict(loaded)
-        loaded["dataset"] = {**(loaded.get("dataset") or {}), "root": str(source_root)}
-    if dataset is None:
-        legacy_multi = [
-            job for job in jobs
-            if job.mode is not None and training_defaults(loaded, job.task).get("data") is not None
-            and len(training_jobs(job.task)) > 1
-        ]
-        if legacy_multi:
-            raise SystemExit("tasks.<task>.data is single data; remove it or select one --dataset explicitly")
     prepared = {}
     for job in jobs:
-        if dataset is None and training_defaults(loaded, job.task).get("data") is not None:
-            continue
         from tools.net.datasets import prepare_training_data
 
-        prepared[job] = prepare_training_data(loaded, [job.task], dataset=job.mode)[job.task]
+        prepared[job] = prepare_training_data(
+            [job.task], dataset=job.mode, source_root=source_root,
+        )[job.task]
     _preflight_models(loaded, list(dict.fromkeys(job.task for job in jobs)))
     for job in jobs:
         options = _training_options(job.task)
         options.config = str(config or DEFAULT_TRAIN_CONFIG)
         options.dataset = job.mode
-        _apply_options(options, overrides or {})
-        if job in prepared:
-            options.data = str(prepared[job])
+        options.device = device
+        options.epochs = epochs
+        options.batch = batch
+        options.data = str(prepared[job])
         suffix = f" dataset={job.mode}" if job.mode else ""
-        print(f"=== {'train' if validate else 'val'} task={job.task}{suffix} ===", flush=True)
-        if validate:
-            _train(options)
-        else:
-            _validate(options)
+        print(f"=== train task={job.task}{suffix} ===", flush=True)
+        _train(options)
     return 0
-
-
-def _collect_cli_options(args: argparse.Namespace) -> argparse.Namespace:
-    options = _training_options(args.task)
-    for key in ("config", "dataset"):
-        value = getattr(args, key, None)
-        if value is not None:
-            setattr(options, key, value)
-    return options
 
 
 def _run_train_command(args: argparse.Namespace) -> int:
     return run_training_tasks(
-        args.task, args.config, dataset=args.dataset, validate=True,
-        overrides=_command_overrides(args, TRAIN_OVERRIDE_KEYS),
+        args.task, args.config, dataset=args.dataset,
+        device=args.device, epochs=args.epochs, batch=args.batch,
     )
-
-
-def _run_val_command(args: argparse.Namespace) -> int:
-    return run_training_tasks(
-        args.task, args.config, dataset=args.dataset, validate=False,
-        overrides=_command_overrides(args, VAL_OVERRIDE_KEYS),
-    )
-
-
-def _add_train_overrides(parser: argparse.ArgumentParser) -> None:
-    add_device(parser)
-    parser.add_argument("--epochs", type=int, default=None, help="training epochs (default: YAML)")
-    parser.add_argument("--batch", type=int, default=None, help="batch size; -1 keeps YOLO auto batch (default: YAML)")
-    parser.add_argument("--imgsz", type=int, default=None, help="input image size (default: YAML)")
-    parser.add_argument("--patience", type=int, default=None, help="early-stopping patience (default: YAML)")
-    parser.add_argument("--workers", type=int, default=None, help="data-loader workers (default: YAML)")
-    parser.add_argument("--seed", type=int, default=None, help="random seed (default: YAML)")
-    parser.add_argument("--lr", type=float, default=None, help="learning rate for YOLO or CRNN (default: YAML)")
-    parser.add_argument("--weight-decay", type=float, default=None, help="optimizer weight decay (default: YAML)")
-    parser.add_argument("--lrf", type=float, default=None, help="YOLO final learning-rate factor (default: YAML)")
-    parser.add_argument("--degrees", type=float, default=None, help="YOLO rotation augmentation in degrees")
-    parser.add_argument("--fliplr", type=float, default=None, help="YOLO horizontal-flip probability")
-    parser.add_argument("--hsv-v", type=float, default=None, help="YOLO HSV value augmentation")
-    parser.add_argument("--mixup", type=float, default=None, help="YOLO mixup probability")
-    parser.add_argument("--input-height", type=int, default=None, help="CRNN input height (default: YAML)")
-    parser.add_argument("--input-width", type=int, default=None, help="CRNN input width (default: YAML)")
 
 
 def add_train_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("train", help="Train all networks or one selected task")
-    parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
-    add_training_data(parser)
+    parser = sub.add_parser("train", help="Train one selected task")
+    parser.add_argument("--task", required=True, choices=TRAIN_TASKS,
+                        help="training task")
     parser.add_argument("--dataset", default=None, metavar="NAME|PATH",
                         help="Multi-SynthG dataset name or raw/export directory (default: all applicable datasets)")
-    _add_train_overrides(parser)
+    add_device(parser, default=DEFAULT_DEVICE)
+    parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="training epochs")
+    parser.add_argument("--batch", type=int, default=DEFAULT_BATCH,
+                        help="batch size; -1 keeps YOLO auto batch")
+    add_config(parser)
     parser.set_defaults(func=_run_train_command)
-
-
-def add_val_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("val", help="Validate all networks or one selected task")
-    parser.add_argument("--task", default="all", choices=CLI_TRAIN_TASKS)
-    add_training_data(parser)
-    parser.add_argument("--dataset", default=None, metavar="NAME|PATH",
-                        help="Multi-SynthG dataset name or raw/export directory (default: all applicable datasets)")
-    add_device(parser)
-    parser.add_argument("--batch", type=int, default=None, help="validation batch size (default: YAML)")
-    parser.add_argument("--imgsz", type=int, default=None, help="validation image size (default: YAML)")
-    parser.set_defaults(func=_run_val_command)
-
-
-def add_export_weight_parser(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("export-weight", help="Export a trained weight to ONNX")
-    parser.add_argument("--weights", required=True, help="trained checkpoint")
-    parser.set_defaults(func=run_weight_export)
 
 
 def validate_training_dataset(path: Path, task: str) -> None:
@@ -592,14 +423,14 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     from tools.net.crnn import crnn_net_class
 
     root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
-    device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
-    epochs = int(require_option(pick_option(args.epochs, defaults, "epochs"), "epochs"))
+    device = _torch_device(torch, args.device or DEFAULT_DEVICE)
+    epochs = int(args.epochs if args.epochs is not None else DEFAULT_EPOCHS)
     input_height = int(pick_option(args.input_height, defaults, "input_height") or 32)
     input_width = int(pick_option(args.input_width, defaults, "input_width") or 128)
-    batch_option = pick_option(args.batch, defaults, "batch")
+    batch_option = args.batch
     batch = int(batch_option) if batch_option and int(batch_option) > 0 else 64
-    lr = float(pick_option(args.lr, defaults, "lr") or 1e-3)
-    weight_decay = float(pick_option(args.weight_decay, defaults, "weight_decay") or 1e-4)
+    lr = float(defaults.get("lr") or 1e-3)
+    weight_decay = float(defaults.get("weight_decay") or 1e-4)
     weights_out = _crnn_weights_out(args, defaults)
 
     charset = _crnn_charset(root)
@@ -623,8 +454,9 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     val_loader = DataLoader(val_set, batch_size=batch, shuffle=False, num_workers=0, collate_fn=_crnn_collate) if val_set else None
 
     net = crnn_net_class(charset)()
-    if args.model:
-        checkpoint = torch.load(model_source(args.model), map_location="cpu")
+    model = pick_option(getattr(args, "model", None), defaults, "model")
+    if model:
+        checkpoint = torch.load(model_source(model), map_location="cpu")
         state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
         if isinstance(checkpoint, dict) and checkpoint.get("charset") not in (None, charset):
             raise SystemExit("checkpoint charset differs from the selected dataset")
@@ -680,111 +512,29 @@ def _crnn_train(args: argparse.Namespace, defaults: dict) -> Path:
     return weights_out
 
 
-def _crnn_validate(args: argparse.Namespace, defaults: dict) -> dict:
-    import torch
-    from torch.utils.data import DataLoader
-    from tools.net.crnn import crnn_net_class
-
-    root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.crnn.data"))
-    weights = _validation_weights(args, defaults)
-    device = _torch_device(torch, pick_option(args.device, defaults, "device") or "cpu")
-    input_height = int(pick_option(args.input_height, defaults, "input_height") or 32)
-    input_width = int(pick_option(args.input_width, defaults, "input_width") or 128)
-    batch_option = pick_option(args.batch, defaults, "batch")
-    batch = int(batch_option) if batch_option and int(batch_option) > 0 else 64
-    charset = _crnn_charset(root)
-    char_to_index = {char: index + 1 for index, char in enumerate(charset)}
-    items = _crnn_items(root, args.split)
-    Dataset = _crnn_dataset_class()
-    dataset = Dataset(items, input_height, input_width, char_to_index)
-    loader = DataLoader(dataset, batch_size=batch, shuffle=False, num_workers=0, collate_fn=_crnn_collate)
-    net = crnn_net_class(charset)()
-    checkpoint = torch.load(weights, map_location="cpu")
-    if isinstance(checkpoint, dict) and checkpoint.get("charset") not in (None, charset):
-        raise SystemExit("checkpoint charset differs from the selected dataset")
-    state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
-    net.load_state_dict(state)
-    net.to(device)
-    metrics = _crnn_evaluate(net, loader, device, charset)
-    print(f"task=crnn device={device} split={args.split} strips={metrics['strips']} "
-          f"val_acc={metrics['accuracy']:.4f} cer={metrics['char_error_rate']:.4f} "
-          f"decimal_recall={metrics['decimal_recall']:.4f}")
-    return {"split": args.split, "val_acc": metrics["accuracy"], **metrics}
-
-
-def _classification_metrics(model, data_root: Path, split: str, device: str) -> dict:
-    split_root = data_root / split
-    confusion = {}
-    for folder in sorted(path for path in split_root.iterdir() if path.is_dir()):
-        actual = folder.name
-        confusion[actual] = {}
-        extensions = {".jpg", ".jpeg", ".png", ".bmp"}
-        for image in sorted(path for path in folder.iterdir() if path.suffix.lower() in extensions):
-            result = model.predict(str(image), device=device, verbose=False)[0]
-            index = int(result.probs.top1)
-            names = result.names or {}
-            predicted = names.get(index) if isinstance(names, dict) else names[index]
-            predicted = str(predicted) if predicted is not None else "unknown"
-            confusion[actual][predicted] = confusion[actual].get(predicted, 0) + 1
-    per_class = {}
-    recalls = []
-    for actual, predictions in confusion.items():
-        support = sum(predictions.values())
-        correct = predictions.get(actual, 0)
-        recall = correct / support if support else 0.0
-        recalls.append(recall)
-        per_class[actual] = {"support": support, "correct": correct, "recall": recall}
-    samples = sum(item["support"] for item in per_class.values())
-    correct = sum(item["correct"] for item in per_class.values())
-    return {
-        "split": split,
-        "samples": samples,
-        "accuracy": correct / samples if samples else 0.0,
-        "macro_recall": sum(recalls) / len(recalls) if recalls else None,
-        "per_class": per_class,
-        "confusion": confusion,
-    }
-
-
-def _write_classification_metrics(model, data_root: Path, output: Path, device: str,
-                                  splits: tuple[str, ...]) -> dict:
-    reports = {
-        split: _classification_metrics(model, data_root, split, device)
-        for split in splits if (data_root / split).is_dir()
-    }
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "classification_metrics.json").write_text(
-        json.dumps(reports, ensure_ascii=False, indent=1), encoding="utf-8")
-    return reports
-
-
 def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
     from gauge.stages.detect import YoloTrainer
 
     data_root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
     if not data_root.is_dir():
         raise FileNotFoundError(f"Classification dataset directory not found: {data_root}")
-    model_name = model_source(require_option(args.model or defaults.get("model"), "tasks.<task>.model"))
-    device = pick_option(args.device, defaults, "device") or "cpu"
-    epochs = int(require_option(pick_option(args.epochs, defaults, "epochs"), "epochs"))
-    batch = int(require_option(pick_option(args.batch, defaults, "batch"), "batch"))
+    model_name = model_source(require_option(
+        pick_option(getattr(args, "model", None), defaults, "model"), "tasks.<task>.model"))
+    device = args.device or DEFAULT_DEVICE
+    epochs = int(args.epochs)
+    batch = int(args.batch)
     imgsz = int(require_option(pick_option(args.imgsz, defaults, "imgsz"), "imgsz"))
     patience = int(require_option(pick_option(args.patience, defaults, "patience"), "patience"))
     workers = int(require_option(pick_option(args.workers, defaults, "workers"), "workers"))
     seed = int(require_option(pick_option(args.seed, defaults, "seed"), "seed"))
-    dataset, project, val_project, name = _training_layout(args, defaults)
+    dataset, project, name = _training_layout(args, defaults)
     trainer = YoloTrainer(model_name=model_name, device=device, task="classify")
     extra = {}
-    if args.lr is not None:
-        extra["lr0"] = float(args.lr)
-    if args.weight_decay is not None:
-        extra["weight_decay"] = float(args.weight_decay)
-    if args.lrf is not None:
-        extra["lrf"] = float(args.lrf)
-    for key in ("degrees", "fliplr", "hsv_v", "mixup"):
-        value = getattr(args, key)
-        if value is not None:
-            extra[key] = float(value)
+    if defaults.get("lr") is not None:
+        extra["lr0"] = float(defaults["lr"])
+    for key in ("weight_decay", "lrf", "degrees", "fliplr", "hsv_v", "mixup"):
+        if defaults.get(key) is not None:
+            extra[key] = float(defaults[key])
     trainer.train(
         data_root,
         epochs=epochs,
@@ -798,47 +548,17 @@ def _classify_train(args: argparse.Namespace, defaults: dict) -> Path:
         **extra,
     )
     best = project / name / "weights" / "best.pt"
-    trainer.validate(data_root, str(best), imgsz=imgsz, batch=_validation_batch(batch),
-                     project=str(val_project), name=name)
     classes = data_root / "classes.json"
     if not classes.is_file():
         raise FileNotFoundError(f"classification metadata not found: {classes}")
     shutil.copyfile(classes, project / name / "classes.json")
-    _write_classification_metrics(
-        trainer.model, data_root, val_project / name, device, ("val", "ood"))
     print(f"classification checkpoint: {best}")
     return best
-
-
-def _classify_validate(args: argparse.Namespace, defaults: dict):
-    from ultralytics import YOLO
-
-    device = pick_option(args.device, defaults, "device") or "cpu"
-    data_root = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
-    _dataset, _train_project, val_project, name = _training_layout(args, defaults)
-    weights = _validation_weights(args, defaults)
-    if not weights.is_file():
-        raise FileNotFoundError(f"Weight file not found: {weights}")
-    model = YOLO(str(weights), task="classify")
-    metrics = model.val(
-        data=str(data_root),
-        imgsz=int(pick_option(args.imgsz, defaults, "imgsz") or 640),
-        batch=_validation_batch(pick_option(args.batch, defaults, "batch")),
-        device=device,
-        split=args.split,
-        project=str(val_project),
-        name=name,
-        plots=not args.no_plots,
-    )
-    _write_classification_metrics(model, data_root, val_project / name, device, (args.split,))
-    print(metrics)
-    return metrics
 
 
 def _train(args: argparse.Namespace) -> Path:
     config = load_training_config(args.config)
     defaults = training_defaults(config, args.task)
-    _ensure_task_data(args, config, defaults)
     if args.task == "crnn":
         return _crnn_train(args, defaults)
     if args.task in ("unit", "range"):
@@ -846,32 +566,30 @@ def _train(args: argparse.Namespace) -> Path:
     from gauge.stages.detect import YoloTrainer
 
     data_yaml = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
-    model_name = model_source(require_option(args.model or defaults.get("model"), "tasks.<task>.model"))
-    device = pick_option(args.device, defaults, "device") or "cpu"
-    epochs = int(require_option(pick_option(args.epochs, defaults, "epochs"), "epochs"))
-    batch = int(require_option(pick_option(args.batch, defaults, "batch"), "batch"))
+    model_name = model_source(require_option(
+        pick_option(getattr(args, "model", None), defaults, "model"), "tasks.<task>.model"))
+    device = args.device or DEFAULT_DEVICE
+    epochs = int(args.epochs)
+    batch = int(args.batch)
     imgsz = int(require_option(pick_option(args.imgsz, defaults, "imgsz"), "imgsz"))
     patience = int(require_option(pick_option(args.patience, defaults, "patience"), "patience"))
     workers = int(require_option(pick_option(args.workers, defaults, "workers"), "workers"))
     seed = int(require_option(pick_option(args.seed, defaults, "seed"), "seed"))
-    dataset, project, val_project, name = _training_layout(args, defaults)
+    dataset, project, name = _training_layout(args, defaults)
 
     expected_task = TRAINER_BY_TASK.get(args.task, args.task)
-    trainer = YoloTrainer(model_name=model_name, device=device,
-                          task=None if args.task == "auto" else expected_task)
+    trainer = YoloTrainer(model_name=model_name, device=device, task=expected_task)
     task = trainer.task
     validate_training_dataset(data_yaml, task)
 
     augment = defaults.get("augment") or {}
-    degrees = args.degrees if args.degrees is not None else float(
+    degrees = float(
         augment.get("degrees", defaults.get("degrees", 30.0 if task == "pose" else 180.0)))
-    fliplr = args.fliplr if args.fliplr is not None else float(
+    fliplr = float(
         augment.get("fliplr", defaults.get("fliplr", 0.0 if task == "pose" else 0.5)))
-    hsv_v = float(args.hsv_v if args.hsv_v is not None
-                  else augment.get("hsv_v", defaults.get("hsv_v") or 0.4))
-    mixup = float(args.mixup if args.mixup is not None
-                  else augment.get("mixup", defaults.get("mixup") or 0.0))
-    lrf = float(pick_option(args.lrf, defaults, "lrf") or 0.01)
+    hsv_v = float(augment.get("hsv_v", defaults.get("hsv_v") or 0.4))
+    mixup = float(augment.get("mixup", defaults.get("mixup") or 0.0))
+    lrf = float(defaults.get("lrf") or 0.01)
     cos_lr = bool(defaults.get("cos_lr", False))
     amp_enabled = device_type(device) != "xpu"
     plots_enabled = device_type(device) != "xpu"
@@ -887,10 +605,10 @@ def _train(args: argparse.Namespace) -> Path:
     print("=" * 60)
 
     extra = {"fliplr": fliplr}
-    if args.lr is not None:
-        extra["lr0"] = float(args.lr)
-    if args.weight_decay is not None:
-        extra["weight_decay"] = float(args.weight_decay)
+    if defaults.get("lr") is not None:
+        extra["lr0"] = float(defaults["lr"])
+    if defaults.get("weight_decay") is not None:
+        extra["weight_decay"] = float(defaults["weight_decay"])
     for key in ("scale", "translate", "perspective", "mosaic", "close_mosaic",
                 "erasing", "flipud", "hsv_h", "hsv_s", "copy_paste"):
         if key in augment:
@@ -918,175 +636,9 @@ def _train(args: argparse.Namespace) -> Path:
         **extra,
     )
     best = project / name / "weights" / "best.pt"
-    metrics = trainer.validate(data_yaml, str(best), imgsz=imgsz, batch=_validation_batch(batch),
-                               project=str(val_project), name=name)
-    print(f"\nValidation metrics: {metrics}")
     return best
-
-
-def _validate(args: argparse.Namespace):
-    config = load_training_config(args.config)
-    defaults = training_defaults(config, args.task)
-    _ensure_task_data(args, config, defaults)
-    if args.task == "crnn":
-        return _crnn_validate(args, defaults)
-    if args.task in ("unit", "range"):
-        return _classify_validate(args, defaults)
-    from ultralytics import YOLO
-
-    device = pick_option(args.device, defaults, "device") or "cpu"
-    data = repo_path(require_option(pick_option(args.data, defaults, "data"), "tasks.<task>.data"))
-    _dataset, _train_project, _val_project, val_name = _training_layout(args, defaults)
-    weights = _validation_weights(args, defaults)
-    if not weights.exists():
-        raise FileNotFoundError(f"Weight file not found: {weights}")
-    model = YOLO(str(weights))
-    task = model.task
-    expected_task = TRAINER_BY_TASK.get(args.task, args.task)
-    if args.task != "auto" and args.task != task and expected_task != task:
-        raise SystemExit(f"model task '{task}' does not match --task '{args.task}'")
-    validate_training_dataset(data, task)
-    imgsz = int(pick_option(args.imgsz, defaults, "imgsz") or 640)
-    batch = _validation_batch(pick_option(args.batch, defaults, "batch"))
-    project = _val_project
-    name = val_name
-    metrics = model.val(
-        data=str(data),
-        imgsz=imgsz,
-        batch=batch,
-        conf=args.conf,
-        iou=args.iou,
-        device=device,
-        split=args.split,
-        project=str(project),
-        name=name,
-        plots=not args.no_plots,
-    )
-    print(metrics)
-    return metrics
 
 
 def sanitize_model_name(name: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     return cleaned or "model"
-
-
-def default_export_name(weights_path: Path) -> str:
-    if weights_path.parent.name == "weights" and weights_path.parent.parent.name:
-        return weights_path.parent.parent.name
-    return weights_path.stem
-
-
-def write_anylabeling_config(model, onnx_path: Path, name: str, conf_threshold: float, max_det: int, classes_override: list[str] | None) -> Path | None:
-    task = model.task
-    if task not in ANYLABELING_TYPE:
-        print(f"[skip] task '{task}' has no X-AnyLabeling mapping (supported: {sorted(ANYLABELING_TYPE)})")
-        return None
-    names = model.names
-    classes = classes_override or [names[i] for i in sorted(names)]
-    if classes_override and len(classes_override) != len(names):
-        print(f"[warn] --classes count ({len(classes_override)}) != model classes ({len(names)})")
-    yaml_path = onnx_path.with_suffix(".yaml")
-    yaml_path.write_text(
-        "# X-AnyLabeling custom model config (auto-generated)\n"
-        f"type: {ANYLABELING_TYPE[task]}\n"
-        f"name: {name}\n"
-        "provider: Ultralytics\n"
-        f"display_name: {name} ({task}, yolo26 end2end)\n"
-        f"model_path: {onnx_path.name}\n"
-        f"conf_threshold: {conf_threshold}\n"
-        f"max_det: {max_det}\n"
-        "classes:\n" + "".join(f"  - {c}\n" for c in classes),
-        encoding="utf-8",
-    )
-    print(f"X-AnyLabeling config generated: {yaml_path}")
-    return yaml_path
-
-
-def infer_export_imgsz(task: str, weights_path: Path, explicit: int | None) -> int:
-    """Use the inference config's per-stage size unless the user overrides it."""
-    if explicit:
-        return int(explicit)
-    from gauge.config import Config
-
-    cfg = Config.load("configs/infer.yaml")
-    posix = weights_path.as_posix()
-    if task == "detect" and "/text/" in posix:
-        return int(cfg.get("stages.scale.text_imgsz") or 640)
-    key = {"detect": "stages.detect.imgsz", "obb": "stages.obb.imgsz",
-           "pose": "stages.pose.imgsz"}.get(task)
-    return int((cfg.get(key) if key else None) or 640)
-
-
-def write_export_manifest(export_path: Path, weights_path: Path, task: str, imgsz: int) -> Path:
-    import datetime
-    import hashlib
-
-    digest = hashlib.sha256(weights_path.read_bytes()).hexdigest()
-    training_imgsz = None
-    args_path = weights_path.parent.parent / "args.yaml"
-    if args_path.is_file():
-        try:
-            training_imgsz = (yaml.safe_load(args_path.read_text(encoding="utf-8")) or {}).get("imgsz")
-        except Exception:
-            training_imgsz = None
-    target = export_path if export_path.is_dir() else export_path.parent
-    manifest_path = target / "export_manifest.json"
-    manifest_path.write_text(json.dumps({
-        "source_weights": str(weights_path),
-        "source_sha256": digest,
-        "task": task,
-        "format": export_path.suffix.lstrip(".") or "directory",
-        "imgsz": int(imgsz),
-        "training_imgsz": training_imgsz,
-        "exported_at": datetime.datetime.now().isoformat(timespec="seconds"),
-    }, ensure_ascii=False, indent=1), encoding="utf-8")
-    return manifest_path
-
-
-def run_weight_export(args: argparse.Namespace) -> None:
-    options = argparse.Namespace(
-        weights=args.weights,
-        format="onnx",
-        imgsz=None,
-        device="cpu",
-        name=None,
-        conf_threshold=0.25,
-        max_det=300,
-        classes=None,
-        half=False,
-        int8=False,
-        dynamic=False,
-    )
-    _export_weight(options)
-
-
-def _export_weight(args: argparse.Namespace) -> None:
-    from tqdm import tqdm
-    from ultralytics import YOLO
-
-    weights_path = Path(args.weights)
-    if not weights_path.exists():
-        raise FileNotFoundError(f"Weight file not found: {weights_path}")
-    start = time.perf_counter()
-    bar = tqdm(total=4, desc="export-weight", unit="stage")
-    bar.set_postfix_str("load")
-    model = YOLO(str(weights_path))
-    bar.write(f"loaded {weights_path} (task={model.task})")
-    bar.update(1)
-    name = sanitize_model_name(args.name or default_export_name(weights_path))
-    classes_override = args.classes.split(",") if args.classes else None
-    imgsz = infer_export_imgsz(model.task, weights_path, args.imgsz)
-    bar.set_postfix_str(f"export imgsz={imgsz}")
-    export_path = Path(model.export(format=args.format, imgsz=imgsz, device=args.device, half=args.half, int8=args.int8, dynamic=args.dynamic, verbose=False))
-    bar.update(1)
-    bar.set_postfix_str("post")
-    if args.format == "onnx":
-        write_anylabeling_config(model, export_path, name, args.conf_threshold, args.max_det, classes_override)
-    manifest = write_export_manifest(export_path, weights_path, model.task, imgsz)
-    bar.update(1)
-    bar.close()
-    if args.format != "onnx":
-        print("[info] X-AnyLabeling config is only generated for ONNX")
-    print(f"Exported: {export_path} (imgsz={imgsz}) in {time.perf_counter() - start:.1f}s")
-    print(f"Manifest: {manifest}")

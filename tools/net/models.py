@@ -344,17 +344,3 @@ class YoloTrainer:
             amp=amp, plots=plots, device=self.device, project=str(project), name=name,
             exist_ok=True, pretrained=True, optimizer="auto", **kwargs,
         )
-
-    def validate(self, data_yaml, weights_path=None, **kwargs):
-        if weights_path:
-            from ultralytics import YOLO
-
-            self.model = YOLO(str(weights_path))
-        return self.model.val(data=str(data_yaml), device=self.device, **kwargs)
-
-    def predict(self, image_path, conf_threshold=0.25, names=None):
-        results = self.model(image_path, conf=conf_threshold, device=self.device)
-        if names:
-            for result in results:
-                result.names = {index: name for index, name in enumerate(names)}
-        return results

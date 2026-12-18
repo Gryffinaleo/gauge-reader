@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from gauge.core.types import PHENOTYPE_NAMES
-from tools.net.cli import add_config, add_input, add_output
+from tools.net.cli import add_config, add_device, add_input, add_output
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,6 +21,7 @@ def add_infer_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser("infer", help="Read gauge values from images")
     add_input(parser, "image file or directory")
     add_output(parser)
+    add_device(parser, default="cpu")
     add_config(parser)
     parser.set_defaults(func=run_inference)
 
@@ -140,6 +141,7 @@ def run_inference(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = Config.load(args.config)
+    cfg["device"] = args.device
     crop_mode = bool(cfg.get("input.crop_mode", False))
     gauge_type = cfg.get("input.gauge_type")
     if gauge_type not in (None, "analog_pointer", "digital_display", "liquid_column"):

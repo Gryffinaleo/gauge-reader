@@ -1,23 +1,11 @@
-# `python main.py train` prepares only the required derived assets and trains all tasks.
-# Select a Multi-SynthG dataset with --dataset, then a task within it with --task.
-# Omitting both runs the full configured task-by-dataset matrix.
-# Device and hyperparameters below can be overridden explicitly by train CLI options.
-device: cpu
+# `python main.py train` selects one task with --task and, optionally, one dataset with --dataset.
+# device, epochs and batch are supplied on the train command line; the values below control training only.
 project: outputs/train
-val_project: outputs/val
 run_group: multi-synthg
-epochs: 100
-batch: -1
 imgsz: 1280
 workers: 4
 seed: 0
 patience: 50
-
-dataset:
-  # Without GAUGE_DATASET_ROOT, the resolver uses the repository's dataset directory.
-  root: ${GAUGE_DATASET_ROOT}
-  derived_root: outputs/datasets/multi-synthg
-  crop_margin: 0.02
 
 tasks:
   detect:
@@ -59,8 +47,6 @@ tasks:
     augment: {scale: 0.5, translate: 0.1, perspective: 0.001, mosaic: 0.5, close_mosaic: 10}
 
   crnn:
-    epochs: 20
-    batch: 128
     input_height: 32
     input_width: 128
     lr: 0.001
@@ -69,10 +55,6 @@ tasks:
 
   unit:
     model: weights/yolo26n-cls.pt
-    epochs: 30
-    batch: 64
 
   range:
     model: weights/yolo26n-cls.pt
-    epochs: 30
-    batch: 64

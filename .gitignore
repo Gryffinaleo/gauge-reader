@@ -15,13 +15,7 @@ dist/
 !.env.example
 
 # data
-/dataset/export/
-/dataset/synth/
-/dataset/synth-*/
-/dataset/synth/render.log
-/dataset/synth/stats.json
-/dataset/synth/validation_report.json
-/dataset/inference/
+/dataset/
 
 # outputs and weights
 /outputs/

@@ -47,11 +47,6 @@ def instrument_crop_rect(record: dict, instrument: dict, margin: float = 0.02) -
     return left, top, right, bottom
 
 
-def crop_instrument(image: np.ndarray, record: dict, instrument: dict, margin: float = 0.02) -> np.ndarray:
-    left, top, right, bottom = instrument_crop_rect(record, instrument, margin)
-    return image[top:bottom, left:right].copy()
-
-
 def warp_quad(image: np.ndarray, quad, width: int = 128, height: int = 32) -> np.ndarray | None:
     """Perspective-rectify a four-corner quad into a fixed-size strip."""
     points = np.asarray(quad, dtype=np.float32).reshape(4, 2)

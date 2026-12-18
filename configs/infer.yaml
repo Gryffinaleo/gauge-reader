@@ -1,18 +1,10 @@
 # Runtime defaults live in gauge.config.DEFAULTS. This file selects variants and deployment artifacts.
 variant: obb            # obb | obb_circle | pose | classical
-device: cpu             # cpu | cuda | xpu | GPU index
 
 input:
   crop_mode: false
   gauge_type: null      # analog_pointer | digital_display | liquid_column | null
   phenotype: null       # pressure_gauge | digital_multimeter | liquid_thermometer | round_hygro | circular_hygro | digital_indicator
-
-diagnose:
-  profile: default      # default | real | real-aggressive
-  detect_labels: null
-  gt_csv: null
-evaluation:
-  type: null            # analog_pointer | digital_display | liquid_column | null
 
 variants:
   obb:

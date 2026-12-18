@@ -1,172 +1,221 @@
-# 多表型智能读数系统
+# 多表型智能读数系统（Gauge-Reader）
 
-`gauge-reader` 通过单一 `main.py` 入口完成数据准备、全部网络训练与验证、多阶段推理、诊断和评测。合成数据生成与 Blender 资产属于独立项目；本仓库只读取 canonical JSON 和已导出的 YOLO/CRNN 文件，不导入 `gauge_dataset`。
+Gauge-Reader 是面向 Multi-SynthG 合成数据集的智能仪表读数项目。项目只提供两个入口命令。支持的表型包括压力表、数显表、液柱温度计、圆形共轴温湿度表、圆形子盘温湿度表，以及数字指示仪。
 
-## 表型与算法
+## 项目结构
 
-系统区分六种具体表型：
+```text
+gauge-reader/
+├── main.py                         # train / infer 统一入口
+├── configs/
+│   ├── train.yaml                  # 训练超参数、模型、数据增强等
+│   └── infer.yaml                  # 推理流程、权重路径、变体选择
+├── gauge/                          # 推理配置、图像处理、检测与几何阶段
+├── algorithm/                      # 路由与三类仪表的读数算法
+├── tools/net/
+│   ├── task_specs.py               # 任务定义、表型范围和标签类别
+│   ├── datasets.py                 # raw/export 数据集准备与派生数据生成
+│   ├── training.py                 # 训练入口与 YOLO/CRNN/分类训练
+│   ├── inference.py                # 批量推理与结果导出
+│   ├── models.py                   # 模型加载与缓存
+│   └── crnn.py                     # CRNN 网络结构
+├── weights/                        # 本地预训练基础权重
+├── dataset/                        # 本地数据集（raw 与 export）
+└── outputs/                        # 训练、派生数据和推理结果
+```
 
-- `pressure_gauge`：压力表；
-- `digital_multimeter`：数显万用表；
-- `liquid_thermometer`：液柱温度计；
-- `round_hygro`：圆形共轴温湿度表；
-- `circular_hygro`：圆形子盘温湿度表；
-- `digital_indicator`：数字指示仪。
+## 数据集
 
-表型路由后仍只有三种读数算法：`analog_pointer`、`digital_display`、`liquid_column`。输出同时保留 `phenotype`、canonical `instrument_class` 和算法字段 `gauge_type`，不会把设备语义与算法混为一谈。
+### 数据来源与目录
 
-## 环境
+当前工作区中的数据集位于 `dataset/`。原始数据由 Multi-SynthG 合成，目录规范如下：
 
-推荐 Python 3.10 和独立 Conda 环境。根据本机选择 CPU、CUDA 或 XPU 版本的 PyTorch，然后安装：
+```text
+dataset/
+├── raw/
+│   └── <mode>/
+│       ├── images/                 # 原始场景图
+│       ├── annotations/            # 场景级 JSON 标注
+│       ├── manifest.jsonl
+│       ├── stats.json
+│       └── validation_report.json
+└── export/
+    └── <mode>/
+        ├── obb/                    # YOLO OBB 导出
+        ├── pose/                   # YOLO Pose 导出
+        ├── text/                   # 圆环刻度文字检测导出
+        ├── screen/                 # 数显屏幕 Pose 导出
+        ├── thermo_pose/            # 温度计 Pose 导出
+        ├── crnn/                   # CRNN 文本条带、标签和字符集
+        └── classify/               # 分类裁剪数据（unit / range）
+```
+
+### 当前表型与训练任务
+
+原始表型及支持的训练任务如下表所示：
+
+| 原始目录 | 仪表类型 | 当前支持的训练任务 |
+| --- | --- | --- |
+| `raw/gauge` | 压力表 | `region`、`obb`、`pose`、`text`、`crnn` |
+| `raw/digital` | 数显万用表 | `screen`、`crnn`、`unit` |
+| `raw/thermo` | 液柱温度计 | `thermo_pose`、`range` |
+| `raw/round_hygro` | 圆形共轴温湿度表 | `region`、`obb`、`pose`、`text`、`crnn` |
+| `raw/circular_hygro` | 圆形子盘温湿度表 | `region`、`obb`、`pose`、`text`、`crnn` |
+| `raw/digital_indicator` | 数字指示仪 | `screen`、`crnn`、`unit`（需补齐 export 数据） |
+| `raw/multi` | 多表型混合场景 | 当前命令不直接选择 `multi` 作为训练数据集 |
+
+## 环境安装
+
+推荐采用miniconda配置Python 3.10+虚拟环境，并根据本机硬件安装CPU、CUDA或XPU版本的 PyTorch，然后安装项目依赖：
 
 ```bash
 pip install -r requirements.txt
 ```
 
-设备、轮次、增强和其他超参数分别在 `configs/train.yaml`、`configs/infer.yaml` 中管理；远程 NVIDIA GPU 可将两个文件的 `device` 改为 `cuda`，无需新增命令参数。
+确认命令入口：
 
-## 数据布局
+```bash
+python main.py --help
+python main.py train --help
+python main.py infer --help
+```
 
-默认读取仓库内的 `dataset`。也可通过 `--dataset` 直接指定 Multi-SynthG 的 `raw/<mode>` 或 `export/<mode>` 目录，程序会识别其数据根目录，无需在本机创建符号链接：
+## 训练
+
+### 命令格式
+
+训练命令只暴露独立于 YAML 的参数：
+
+```bash
+python main.py train \
+    --task <task> \
+    --dataset <dataset> \
+    --device <cpu|cuda|xpu|cuda:0|0> \
+    --epochs <epochs> \
+    --batch <batch> \
+    --config configs/train.yaml
+```
+
+除上述独立参数外，其余训练设置全部由 `configs/train.yaml` 控制，包括：
+
+- `project`、`run_group`、`imgsz`、`workers`、`seed`、`patience`；
+- 每个任务的基础权重、学习率、权重衰减和数据增强参数。
+
+训练 YAML 中不再保存 `device`、`epochs`、`batch`、数据集根目录或验证配置。`task`、`dataset`、`device`、`epochs`、`batch` 请始终通过命令行传入。
+
+### 训练示例
+
+```bash
+# 单个表型的 OBB 任务
+python main.py train --task obb --dataset gauge --device cuda:0 --epochs 100 --batch -1
+
+# 单个表型的 CRNN 文本识别
+python main.py train --task crnn --dataset digital --device cuda:0 --epochs 20 --batch 128
+
+# 全局路由任务
+python main.py train --task router --device cuda:0 --epochs 50 --batch -1
+```
+
+当非全局任务省略 `--dataset` 时，命令会依次训练该任务适用的所有单表型数据集。例如 `--task obb` 会训练 `gauge`、`round_hygro`、`circular_hygro`。全局任务 `detect`、`router` 传入 `--dataset` 会报错。
+
+### 训练任务与网络
+
+| 任务 | 用途 | 网络类型 | 适用表型 |
+| --- | --- | --- | --- |
+| `detect` | 仪表框检测 | YOLO 普通检测 | 全局 |
+| `router` | 表型/读数分支路由 | YOLO 普通检测 | 全局 |
+| `region` | 读数区域/多通道区域检测 | YOLO 普通检测 | `gauge`、`round_hygro`、`circular_hygro` |
+| `obb` | 指针、刻度等旋转框检测 | YOLO OBB | `gauge`、`round_hygro`、`circular_hygro` |
+| `pose` | 指针关键点检测 | YOLO Pose | `gauge`、`round_hygro`、`circular_hygro` |
+| `text` | 刻度文字检测 | YOLO 普通检测 | `gauge`、`round_hygro`、`circular_hygro` |
+| `screen` | 数显屏幕四边形关键点 | YOLO Pose | `digital`、`digital_indicator` |
+| `thermo_pose` | 温度计液柱与刻度端点 | YOLO Pose | `thermo` |
+| `crnn` | 刻度/数值文本识别 | CRNN（PyTorch） | 模拟表与数显表 |
+| `unit` | 单位分类 | YOLO 分类（YOLO-cls） | `digital`、`digital_indicator` |
+| `range` | 量程分类 | YOLO 分类（YOLO-cls） | `thermo` |
+
+所有 YOLO 任务使用 `weights/` 下的预训练权重进行初始化，详见文末附录。CRNN 是独立的卷积循环网络，不依赖 YOLO。
+
+### 训练输出
+
+训练产物默认写入 `outputs/train/multi-synthg/`（由 `configs/train.yaml` 中的 `project` 和 `run_group` 决定）。常见路径：
 
 ```text
-dataset/
-├── raw/<mode>/{images,annotations}
-└── export/<mode>/<task>  # 仅包含该表型实际需要的任务
+outputs/train/multi-synthg/
+├── detect/weights/best.pt                 # 全局任务
+├── router/weights/best.pt                 # 全局任务
+├── gauge/
+│   ├── obb/weights/best.pt
+│   ├── pose/weights/best.pt
+│   ├── text/weights/best.pt
+│   └── crnn/best.pt
+├── digital/
+│   ├── screen/weights/best.pt
+│   ├── crnn/best.pt
+│   └── unit/{weights/best.pt,classes.json}
+└── thermo/
+    ├── thermo_pose/weights/best.pt
+    └── range/{weights/best.pt,classes.json}
 ```
 
-训练支持 `gauge`、`digital`、`thermo`、`round_hygro`、`circular_hygro`、`digital_indicator` 六种表型。设置 `GAUGE_DATASET_ROOT` 时可指向该数据根，也兼容旧 gauge-dataset 的 `data/raw`、`data/export` 布局。`multi` 不再是训练数据集或路由任务选项。
+CRNN 训练会同时使用 `val` 划分评估字符错误率；YOLO 训练由 Ultralytics 在训练过程中完成验证并保存 `best.pt`。完成训练后，将对应产物路径填入 `configs/infer.yaml` 的 `stages.*.weights` 字段。
 
-`train` 会在内部生成缺少的六表型、区域、裁剪域 pose 和 unit/range 分类标签，并按表型读取适用的原生导出，不再跨表型合并读数训练集。派生文件仅写入 `outputs/datasets/multi-synthg/<mode>/`，不会修改原始数据或重新执行原生导出器；无需单独运行 `prepare`、`merge-router` 或 `export-classify`。
+## 推理
 
-## 全部训练与验证
+### 命令格式
 
 ```bash
-python main.py train
-python main.py val
+python main.py infer \
+    --input <image-or-directory> \
+    --output <output-directory> \
+    --device <cpu|cuda|xpu|cuda:0|0> \
+    --config configs/infer.yaml
 ```
 
-这两条命令覆盖 11 个训练任务：
 
-| 任务 | 作用 |
-| --- | --- |
-| `detect` | 通用整表检测，兼容旧分支 |
-| `router` | 六表型整图检测与三算法路由 |
-| `region` | 压力、温度、湿度区域定位 |
-| `obb` / `pose` | 区域刻度、中心和指针几何 |
-| `text` | 模拟表数值与单位文本检测 |
-| `screen` | 两类数显设备屏幕四点定位 |
-| `thermo_pose` | 液柱顶点与量程端点定位 |
-| `crnn` | 全字符集数值和单位识别，每个适用表型独立训练 |
-| `unit` / `range` | 数显单位与液柱量程分类 |
-
-生产读数模型按表型隔离：CRNN 对应 5 套权重，OBB/Pose/Text 各 3 套，Region 3 套，Screen/Unit 各 2 套，Thermo Pose/Range 各 1 套。全局 Router 只使用六表型派生标签，并通过固定映射选择三种读数算法；旧三算法 Router 已删除。
-
-单任务调试仍使用同一入口：
+### 推理示例
 
 ```bash
-python main.py train --task router
-python main.py train --dataset gauge --task obb
-python main.py val --dataset gauge --task obb
-python main.py train --dataset gauge --task crnn
-python main.py train --dataset "E:\tasks\Multi-SynthG\dataset\raw\gauge" --task crnn
+python main.py infer --input dataset/raw/gauge --output outputs/run/gauge --device cuda:0
 ```
 
-`train/val` 共有 `--dataset`、`--task`、`--config`。`--dataset` 选择 Multi-SynthG 数据集，`--task` 选择该数据集支持的任务；省略两者时运行全部适用组合，省略 `--dataset` 时运行该任务的全部适用数据集。旧 `--data` 参数已移除并会明确报错。`train_task()`、`validate_task()` 的 Python 覆盖接口保持可用，可使用 `dataset="gauge"` 选择单个表型。
+推理结果写入输出目录：
 
-`train` 还支持 `--device cpu|cuda|xpu|cuda:0|0`，以及 `--epochs/--batch/--imgsz/--patience/--workers/--seed`；学习率与优化器覆盖项为 `--lr/--weight-decay/--lrf`，常用 YOLO 增强覆盖项为 `--degrees/--fliplr/--hsv-v/--mixup`，CRNN 输入尺寸使用 `--input-height/--input-width`。这些参数只覆盖 YAML 对应值，不改变数据集与任务的匹配关系。`val` 支持 `--device/--batch/--imgsz`。
+- `readings.csv`：每个读数通道一行，含 `value`、`unit`、`rejected`、`reason`、`conf` 等字段；
+- `results.json`：包含逐图逐仪表的检测框、区域、指针角度、几何拟合、量程刻度、分类置信度和耗时等详细信息。
 
-```bash
-python main.py train --dataset gauge --task obb --device cuda --epochs 200 --batch 16 --imgsz 1280
-python main.py train --dataset digital --task crnn --device xpu --lr 0.0005 --input-height 32 --input-width 128
-```
+`--input` 可以是单张图片，也可以是包含 `.jpg`、`.jpeg`、`.png`、`.bmp` 的目录。若 `input.crop_mode` 为 `true`，流水线会跳过整图路由，直接对裁剪后的单仪表图像执行读数。
 
-默认产物位于：
+### 推理变体
 
-```text
-outputs/train/multi-synthg/<mode>/<task>/weights/best.pt
-outputs/train/multi-synthg/<mode>/crnn/best.pt
-outputs/train/multi-synthg/<mode>/{unit,range}/classes.json
-outputs/train/multi-synthg/router/weights/best.pt  # 全局六表型路由
-```
+| 变体 | 几何/指针方法 | 适用场景 |
+| --- | --- | --- |
+| `obb` | `ellipse_fit` + OBB 指针轴 | 默认模拟指针方案 |
+| `obb_circle` | `circle_fit` + OBB 指针轴 | 圆形表盘几何拟合 |
+| `pose` | Pose 关键点几何 | 依赖 YOLO Pose 权重 |
+| `classical` | Hough 检测/几何 + 极坐标投影 | 不依赖路由和区域网络的回退方案 |
 
-任何数据、基础权重或训练任务失败都会使命令非零退出，不会将部分产物宣称为全部训练完成。
+推理前请确认 `configs/infer.yaml` 中的 `stages.*.weights` 已指向实际训练产物；例如在 `gauge` 单表型上训练的 OBB 模型应指向 `outputs/train/multi-synthg/gauge/obb/weights/best.pt`。当前示例路径使用不带数据集目录的共享路径，部署时需要按所训练的表型调整。
 
-远程 Linux 主机可使用 Screen 持续训练队列：
+## 附录：YOLO 权重类型
 
-```bash
-bash tools/screen_train.sh --dry-run  # 核对所有 dataset/task 命令
-bash tools/screen_train.sh --device cuda
-```
+本项目中所有使用 YOLO 的节点如下。权重需自行前往 Hugging Face 或 Ultralytics 下载，并保存在 `weights/` 或 `configs/train.yaml` 指定的路径中。
 
-调度器使用独立的 YOLO 与 CRNN Screen 通道，每个任务结束后立即补下一个，不按批次等待。它会在当前训练结束后启动，并检查显存；每个数据集分别记录日志和完成/失败标记。OBB/Pose 默认 300 轮，CRNN 500 轮，其他任务 200 轮；batch 分别为 8、16、8。状态写入 `outputs/train/screen/<timestamp>/status.tsv`。
+| 节点/任务 | 网络类型 | 基础权重 |
+| --- | --- | --- |
+| `detect` | YOLO 普通检测 | `weights/yolo26n.pt` |
+| `router` | YOLO 普通检测 | `weights/yolo26n.pt` |
+| `region` | YOLO 普通检测 | `weights/yolo26n.pt` |
+| `text` | YOLO 普通检测 | `weights/yolo26n.pt` |
+| `obb` | YOLO OBB | `weights/yolo26n-obb.pt` |
+| `pose` | YOLO Pose | `weights/yolo26n-pose.pt` |
+| `screen` | YOLO Pose | `weights/yolo26n-pose.pt` |
+| `thermo_pose` | YOLO Pose | `weights/yolo26n-pose.pt` |
+| `unit` | YOLO 分类 | `weights/yolo26n-cls.pt` |
+| `range` | YOLO 分类 | `weights/yolo26n-cls.pt` |
 
-## 多阶段读数与推理
+`crnn` 任务使用 CRNN 网络，不使用 YOLO 权重。
 
-```bash
-python main.py infer --input /path/to/images
-python main.py infer --input /path/to/images --output outputs/run
-```
+## 许可
 
-默认流水线为：
-
-```text
-整图 → 六表型 router → 三种算法分支
-模拟表 → region → OBB/Pose → text + CRNN → 标定 → 各区域 channels
-数显   → screen → CRNN + unit
-液柱   → thermo_pose + range
-```
-
-各读数阶段可用 `weights_by_phenotype` 配置表型专用权重，键为 `pressure_gauge`、`digital_multimeter`、`liquid_thermometer`、`round_hygro`、`circular_hygro`、`digital_indicator`；旧单一 `weights` 仍用于兼容配置。缺少当前表型的映射或权重会明确拒绝，不会借用其他表型。
-
-共轴和子盘温湿度表分别读取 temperature 与 humidity；每个区域有几何、指针、刻度和标定结果。主通道继续镜像到顶层 `value/unit`，所有通道位于 `channels`，区域详情位于 JSON 的 `regions`。次通道失败时保留主通道并标记 `partial: true`，不会静默丢失失败原因。
-
-`infer`、`diagnose`、`evaluate` 均只保留 `--input`、可选 `--output` 和 `--config`。原来的 `--crop-mode`、`--gauge-type` 移至：
-
-```yaml
-input:
-  crop_mode: false
-  gauge_type: null
-  phenotype: null  # 裁剪输入存在多个专用模型时应显式指定六表型之一
-```
-
-旧参数及长选项缩写会明确报错。`classical` 变体保持零神经网络，仅支持原有压力表单区域路径，不宣称支持温湿度区域识别。
-
-## 诊断与全模式评测
-
-```bash
-python main.py diagnose --input /path/to/images --output outputs/diagnostics
-python main.py evaluate --input dataset/raw --output outputs/eval
-```
-
-`evaluate --input` 可指向单个 canonical 数据集，也可指向包含七种 mode 的父目录。报告按 mode、表型和物理通道统计 val/ood 接受率、绝对误差与精确匹配率；只有存在刻度量程时才计算 `%FS` 和 1% FS 命中率，数字表绝对误差不会伪装成满量程百分比。双通道温湿度表不会只评估温度。流水线单图异常会使评测非零退出，不会从分母中剔除失败图片。
-
-只有检测框或 OBB 标签的实拍数据只能用于阶段指标，不能据此报告真实读数准确率。双刻度压力表仍只承诺可靠主通道；本次双通道支持针对具有独立区域的温湿度通道。
-
-## 常驻流水线
-
-视频或摄像头循环必须复用同一个实例：
-
-```python
-from gauge.config import Config
-from gauge.pipeline import GaugeReadingPipeline
-
-pipeline = GaugeReadingPipeline(Config.load("configs/infer.yaml"))
-pipeline.prepare(warmup=True)
-# 对后续每一帧重复调用：pipeline.read_image(frame)
-```
-
-`prepare()` 初始化当前可达分支，包括 region、数显和液柱模型；加载与预热均具有幂等性。摄像头采集、跟踪与时序滤波不在本阶段范围内。
-
-## 目录
-
-```text
-algorithm/       六表型路由、区域级模拟表、数显与液柱分支
-gauge/core/      通用类型与几何工具
-gauge/stages/    几何、指针、刻度、标定
-tools/net/       派生数据、训练、推理、评测、诊断和模型封装
-configs/         训练与推理配置
-notebooks/       Python API 的薄封装
-```
-
-GUI 保持独立。权重、派生数据与输出目录不纳入版本控制。
+本项目代码遵循仓库中的 [LICENSE](LICENSE)。第三方权重、模型和数据集的使用需分别遵守其原始许可。

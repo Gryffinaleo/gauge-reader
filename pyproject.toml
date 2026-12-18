@@ -18,11 +18,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-yolo = ["ultralytics==8.4.112"]
+yolo = ["ultralytics>=8.4.236"]
 crnn = ["torch>=2.2"]
-export = ["onnx==1.22.0", "onnxruntime==1.23.2", "onnxslim==0.1.94"]
 train = ["psutil"]
-dev = ["ruff==0.6.9", "pre-commit>=3.0", "matplotlib>=3.8"]
+dev = ["ruff==0.6.9", "pre-commit>=3.0"]
 
 [tool.setuptools.packages.find]
 include = ["gauge*"]

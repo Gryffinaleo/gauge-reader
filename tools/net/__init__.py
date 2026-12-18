@@ -1,1 +1,1 @@
-"""Model training, validation, inference, evaluation and diagnostics."""
+"""Model training and inference."""
